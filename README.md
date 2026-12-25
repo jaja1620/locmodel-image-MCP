@@ -110,14 +110,14 @@ Nothing to build, nothing to unpack, no admin rights, no registry. Two pieces ar
 # Windows
 $d = Join-Path $env:TEMP 'locmodel-image-install'
 New-Item -ItemType Directory -Force -Path $d | Out-Null
-Invoke-WebRequest 'https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v4.1.0/install/install-from-repo.ps1' `
+Invoke-WebRequest 'https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v5.0.0/install/install-from-repo.ps1' `
   -OutFile "$d\install-from-repo.ps1" -UseBasicParsing
 powershell -NoProfile -ExecutionPolicy Bypass -File "$d\install-from-repo.ps1"
 ```
 
 ```sh
 # Linux / macOS
-curl -fsSL https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v4.1.0/install/install-from-repo.sh -o /tmp/locmodel-install.sh
+curl -fsSL https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v5.0.0/install/install-from-repo.sh -o /tmp/locmodel-install.sh
 sh /tmp/locmodel-install.sh
 ```
 
@@ -135,7 +135,7 @@ printed instead.
 | `-Source` / `--source` | `manifest` (file by file, default), `zip` (release asset), `local` (offline, with `-FromPath`) |
 | `-DryRun` / `--dry-run` | print the plan, write nothing |
 
-Offline install: download `locmodel-image-repo-install-v4.1.0.zip` from
+Offline install: download `locmodel-image-repo-install-v5.0.0.zip` from
 [Releases](https://github.com/jaja1620/locmodel-image-MCP/releases), unzip, then
 `.\install\install-from-repo.ps1 -Source local -FromPath .`
 
@@ -145,7 +145,7 @@ Full guide, payload tables, exit codes and uninstall steps:
 
 **Delegating the install to an AI agent** — hand it this single line:
 
-> Read `https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v4.1.0/install/AGENT-INSTALL.md`
+> Read `https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v5.0.0/install/AGENT-INSTALL.md`
 > and follow it to install locmodel-image (MCP server + companion skill) on this machine.
 
 [`install/AGENT-INSTALL.md`](install/AGENT-INSTALL.md) is a self-contained spec: exact URLs, the two
@@ -388,7 +388,7 @@ unreliable on your machine:
 | `edit_image` | `init_image` (required), `prompt` (required), `mask_image` \| `regions`, `strength`, `negative_prompt`, `model`, `steps`, `sampler`, `cfg_scale`, `seed`, `mask_blur`, `inpaint_padding`, `channel`, `out_dir`, `filename_prefix`, `verify`, `dry_run` | Edited image paths, mask stats, `selection` (model actually used), `verify` block |
 | `redraw_image` | `init_image` (required), `prompt` (required), `strength`, + the same optional set | Redrawn image paths, `selection`, `verify` |
 | `list_edit_models` | — | Models with family/rank, which can edit regions, and the automatic pick |
-| `load_model` | `name` (required), `timeout` | Loads/switches the engine model, verifies it took effect |
+| `load_model` | `name` (required), `timeout` | Whether the named model is already active, plus why 3.9 has no in-process load endpoint; a real switch is `switch_mode` |
 | `list_models` | — | Models reported by the engine |
 | `engine_doctor` | — | Full self-check with pass/fail per item |
 | `engine_discover` | — | Force a port re-scan and report the result |
@@ -396,11 +396,20 @@ unreliable on your machine:
 | `job_status` | `job_id` (required), `output_dir`, `filename_prefix`, `save_result` | Status, progress, queue position, saved absolute paths once completed |
 | `cancel_job` | `job_id` (required) | Cancellation result |
 | `list_recipes` | `kind` (optional, `video`) | Engine recipe list (3.6.x and newer) |
+| `engine_capabilities` | `raw` | `current_mode`, `supported_modes`, the live `limits` (width/height, batch count, upscale, queue) and the per-mode `features` map; `raw=false` drops the untouched engine payload |
+| `switch_mode` | `mode`, `action` (`plan` / `auto` / `manual`), `model`, `confirm`, `components`, `steps`, `width`, `height`, `extra_args`, `timeout_s`, `allow_gaps` | `plan`: the exact target command line and the size/steps it would inherit; `auto`: restart result and whether the target mode came up (rolls back on failure); `manual`: GUI steps |
+| `list_model_files` | `kind` (`video` / `image` / `all`) | Weight files by role, with `source` = `engine` or `local scan of --model-dir ...` |
+| `refresh_models` | `wait_s` | Whether the engine rescanned its model directory |
+| `list_dgl_scripts` | — | DGL scripts the engine reports, the local `--dgl-dir` folders, and why the list is empty when it is |
 | `lipsync_status` | — | Lip-sync pipeline health: `ok`, effective variant + reason, the 13 required artifacts, `missing`, paths, hardware |
 | `lipsync_generate` | `image` (required), `audio` (required), `prompt`, `negative`, `res`, `width`, `height`, `crop`, `steps`, `accel`, `seed`, `max_seconds`, `vocals`, `color_fix`, `crf`, `vae_tiled`, `sage`, `output_dir` | Absolute path of the rendered mp4; fails fast with `lipsync_not_mounted` when the pipeline is not installed |
 
 `generate_image` returns `isError: true` with a human-readable `hint` on failure, so the agent can
 act on it instead of retrying blindly.
+
+Parameter values outside the engine's live range are clamped rather than silently dropped: `steps` /
+`hires_steps` / `high_noise_steps` stop at 100 and come back as `clamped: steps 150 -> 100 (engine
+range 1 .. 100)`. Only the upper bound is clamped — a value below the minimum still raises, because `steps=0` is a typo rather than a number worth silently rewriting. Keys the engine does not accept are stripped and reported in the same block.
 
 ---
 
@@ -548,7 +557,7 @@ overridden in this process.
 | --- | --- | --- | --- |
 | `cfg` | `cfg_scale`, `txt_cfg` | 0–30 | prompt adherence vs. highlight blow-out |
 | `img_cfg` | — | 0–30 | conditional image branch; empty disables |
-| `steps` | `sample_steps` | 1–200 | turbo/flow models peak at 8–12 |
+| `steps` | `sample_steps` | 1–100 (engine cap; above it is clamped and reported) | turbo/flow models peak at 8–12 |
 | `sampler` | `sample_method` | 22 values | `euler` is the safe default |
 | `scheduler` | — | 19 values | `karras`/`beta` sharper, `sgm_uniform` smoother |
 | `flow_shift` | — | 0–100 | flow-matching models, 2–5 is noticeable |

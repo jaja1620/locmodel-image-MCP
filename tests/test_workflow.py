@@ -25,10 +25,34 @@ class NormalizeTests(unittest.TestCase):
         self.assertEqual(wf.normalize({"scheduler": "Karras"})["scheduler"], "karras")
 
     def test_bad_values_rejected(self):
-        for bad in ({"cfg": "abc"}, {"scheduler": "bogus"}, {"steps": 500},
+        for bad in ({"cfg": "abc"}, {"scheduler": "bogus"},
                     {"nonsense_key": 1}, {"count": 0}, {"steps": 8.5}):
             with self.assertRaises(wf.ParamError, msg=str(bad)):
                 wf.normalize(bad)
+
+    def test_capped_steps_are_clamped_not_rejected(self):
+        # 5.0: the engine hard-caps sample_steps at 100, so out-of-range values are
+        # clamped and reported instead of raising.
+        wf.take_clamps()
+        clean = wf.normalize({"steps": 500})
+        self.assertEqual(clean["steps"], 100)
+        clamps = wf.take_clamps()
+        self.assertEqual(len(clamps), 1)
+        self.assertEqual(clamps[0]["requested"], 500)
+        self.assertEqual(clamps[0]["applied"], 100)
+        self.assertEqual(wf.normalize({"steps": 500})["steps"], 100)
+        self.assertEqual(wf.take_clamps()[0]["applied"], 100)
+        # the lower bound still raises: steps=0 is a typo, not a value to correct
+        with self.assertRaises(wf.ParamError):
+            wf.normalize({"steps": 0})
+
+    def test_capped_high_noise_and_hires_steps(self):
+        wf.take_clamps()
+        clean = wf.normalize({"hires_steps": 150, "high_noise_steps": 400})
+        self.assertEqual(clean["hires_steps"], 100)
+        self.assertEqual(clean["high_noise_steps"], 100)
+        self.assertEqual({c["param"] for c in wf.take_clamps()},
+                         {"hires_steps", "high_noise_steps"})
 
     def test_none_dropped(self):
         self.assertEqual(wf.normalize({"cfg": None, "steps": 8}), {"steps": 8})

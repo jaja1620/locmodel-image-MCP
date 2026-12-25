@@ -67,6 +67,14 @@ except Exception as _exc:  # pragma: no cover - surfaced through tool errors
 else:
     _LIPSYNC_IMPORT_ERROR = None
 
+try:
+    import locmodel_switch as switcher  # noqa: E402  (img_gen <-> vid_gen 重启切换)
+except Exception as _exc:  # pragma: no cover - surfaced through tool errors
+    switcher = None
+    _SWITCH_IMPORT_ERROR = _exc
+else:
+    _SWITCH_IMPORT_ERROR = None
+
 SERVER_NAME = "locmodel-image"
 SERVER_VERSION = core.VERSION if core else "4.0.0"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -895,7 +903,265 @@ TOOLS += [
                                     "description": "Filter (default all)."}},
         },
     },
+    {
+        "name": "switch_mode",
+        "description": "Switch the engine between img_gen and vid_gen. LocModel 3.9 has no "
+                       "model-loading endpoint (models/load and models/switch are 404), so a "
+                       "mode change means restarting sd-server on a different model. "
+                       "action='plan' (default) only reads state and returns the exact command "
+                       "line plus the impact; action='auto' needs confirm=true and restarts the "
+                       "engine (interrupting any running job), rolling back to the old model if "
+                       "the new process never comes up; action='manual' returns the GUI click "
+                       "path and touches nothing.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "mode": {"type": "string", "enum": ["img_gen", "vid_gen"],
+                         "description": "Mode to end up in (default vid_gen)."},
+                "action": {"type": "string", "enum": ["plan", "auto", "manual"],
+                           "description": "plan = inspect only (default), auto = restart the "
+                                          "engine, manual = GUI instructions."},
+                "model": {"type": "string", "description": "Target model file (absolute path or "
+                           "a file name under --model-dir). Empty = keep the current model and "
+                           "only change mode."},
+                "confirm": {"type": "boolean", "description": "Required for action='auto'. "
+                            "Confirms that running jobs may be interrupted."},
+                "components": {"type": "object", "description": "Optional slot -> file overrides "
+                               "(vae, t5xxl, llm, audio_vae, embeddings_connectors ...) when the "
+                               "automatic lookup picks the wrong file."},
+                "steps": {"type": "integer", "description": "Optional --steps override (1-100)."},
+                "width": {"type": "integer", "description": "Optional frame width (multiple of "
+                          "8); without it the current command line's -W is inherited."},
+                "height": {"type": "integer", "description": "Optional frame height (multiple of "
+                           "8); without it the current command line's -H is inherited."},
+                "extra_args": {"type": "array", "items": {"type": "string"},
+                               "description": "Extra sd-server flags appended to the new command."},
+                "timeout_s": {"type": "integer", "description": "How long to wait for the new "
+                              "engine to report the target mode (default 180)."},
+                "allow_gaps": {"type": "boolean", "description": "Run even though a required "
+                               "component could not be resolved (default false)."},
+            },
+            "required": ["mode"],
+        },
+    },
+    {
+        "name": "list_dgl_scripts",
+        "description": "List the engine's DGL scripts (GET /sdcpp/v1/dgl/scripts, read-only) and "
+                       "the local folders it would read, so an empty answer can be explained "
+                       "(--dgl-dir). Nothing is compiled or queued.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "engine_capabilities",
+        "description": "Read GET /sdcpp/v1/capabilities verbatim: current_mode, supported_modes, "
+                       "generation_model_selection, feature flags and the hard limits the engine "
+                       "enforces. Use this before claiming a mode or a parameter is supported.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"raw": {"type": "boolean",
+                                   "description": "Return the untouched engine payload as well "
+                                                  "(default true)."}},
+        },
+    },
+    {
+        "name": "list_model_files",
+        "description": "List the weight files the engine knows about (GET /sdcpp/v1/model-files, "
+                       "read-only), split into image and video backbones. Model loading happens in "
+                       "LocModel itself, so this is how you find a valid model= argument.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"kind": {"type": "string", "enum": ["video", "image", "all"],
+                                    "description": "Filter (default all)."}},
+        },
+    },
+    {
+        "name": "refresh_models",
+        "description": "POST /sdcpp/v1/models/refresh so the engine rescans its model directory "
+                       "after weights were added or removed. Idempotent; waits for no job and "
+                       "changes no loaded model.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"wait_s": {"type": "number",
+                                      "description": "Seconds to wait for the rescan before "
+                                                     "reporting (default 5)."}},
+        },
+    },
 ]
+
+
+def _basename(path: str) -> str:
+    return str(path or "").replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def _clamp_text(clamps) -> str:
+    """One line per clamped parameter, so a silent fix never happens."""
+    parts = []
+    for item in clamps or []:
+        parts.append(f"{item.get('param')} {item.get('requested')} -> {item.get('applied')} "
+                     f"(engine range {item.get('range')})")
+    return "; ".join(parts)
+
+
+def _switch_lines(res: dict, action: str) -> list:
+    """Human-readable report for switch_mode -- the confirmation the user sees."""
+    stage = res.get("stage") or ("done" if res.get("ok") else "error")
+
+    if action == "manual":
+        lines = [f"manual switch plan for {res.get('mode')} -- nothing was touched"]
+        for i, step in enumerate(res.get("steps") or [], 1):
+            lines.append(f"{i}. {step}")
+        if res.get("note"):
+            lines.extend(["", res["note"]])
+        return lines
+
+    if not res.get("ok"):
+        lines = [f"switch refused at stage '{stage}': {res.get('error')}"]
+        if res.get("hint"):
+            lines.append(f"hint: {res['hint']}")
+        for cand in res.get("candidates") or []:
+            # process candidates are dicts, model candidates are plain paths
+            if isinstance(cand, dict):
+                lines.append(f"  candidate pid={cand.get('pid')} {cand.get('exe')}")
+            else:
+                lines.append(f"  candidate model={cand}")
+        gaps = ((res.get("plan") or {}).get("target") or {}).get("gaps") or []
+        for gap in gaps:
+            lines.append(f"  unresolved: {gap}")
+        if res.get("detail"):
+            lines.append(f"detail: {json.dumps(res['detail'], ensure_ascii=False)}")
+        if res.get("rollback"):
+            lines.append("rollback: " + json.dumps(res["rollback"], ensure_ascii=False))
+        return lines
+
+    eng = res.get("engine") or {}
+    target = res.get("target") or {}
+    command = res.get("command") or {}
+
+    if stage == "plan":
+        lines = [
+            "PLAN ONLY -- nothing has been restarted",
+            f"engine now : mode={eng.get('current_mode')}  model={eng.get('model_name') or eng.get('model_path')}",
+            f"             {eng.get('base')} (pid {eng.get('pid') or (res.get('process') or {}).get('pid')})",
+            f"target     : mode={target.get('mode')}  model={target.get('model')}",
+            f"recipe     : {target.get('recipe_id')} (match {target.get('recipe_match')})",
+            "components:",
+        ]
+        slots = target.get("components") or {}
+        for slot, path in slots.items():
+            lines.append(f"  {slot} = {_basename(path)}")
+        evidence = {k: v for k, v in (target.get("evidence") or {}).items()
+                    if k != "diffusion_model"}
+        if evidence:
+            lines.append("evidence:")
+            for slot, why in evidence.items():
+                lines.append(f"  {slot}: {why}")
+        gaps = target.get("gaps") or []
+        if gaps:
+            lines.append("")
+            lines.append("UNRESOLVED (action='auto' will refuse until these are given via components=):")
+            for gap in gaps:
+                lines.append(f"  - {gap}")
+        lines.extend(["", "command that WOULD run:", command.get("next") or ""])
+        extra = command.get("removed") or []
+        if extra:
+            lines.append("dropped from the old command line: " + ", ".join(extra))
+        lines.append("")
+        lines.append("impact:")
+        for item in res.get("impact") or []:
+            lines.append(f"  - {item}")
+        lines.extend(["", "to execute, repeat with action='auto', confirm=true and the same "
+                          "mode/model:"])
+        return lines
+
+    before = res.get("before") or {}
+    after = res.get("after") or {}
+    lines = [
+        f"switched: {before.get('mode')} -> {after.get('mode')}",
+        f"model    : {_basename(before.get('model'))} -> {after.get('model_name') or _basename(after.get('model'))}",
+        f"pid      : {before.get('pid')} -> {after.get('pid')}  (ready in {res.get('waited_s')}s)",
+        f"modes    : {', '.join(after.get('supported_modes') or [])}",
+        f"commands : {res.get('command')}",
+        f"rollback : {res.get('rollback_command')}",
+    ]
+    if res.get("adopted"):
+        lines.append("contract refreshed: " + json.dumps(res["adopted"], ensure_ascii=False))
+    return lines
+
+
+def _switch_call(name: str, args: dict) -> dict:
+    """img_gen <-> vid_gen switching plus the read-only DGL listing."""
+    if switcher is None:  # pragma: no cover
+        return _error("locmodel_switch.py could not be imported: "
+                      f"{_SWITCH_IMPORT_ERROR}")
+
+    if name == "list_dgl_scripts":
+        try:
+            return _text(switcher.list_dgl_scripts())
+        except Exception as exc:  # pragma: no cover
+            log(traceback.format_exc())
+            return _error(f"{type(exc).__name__}: {exc}")
+
+    if name == "engine_capabilities":
+        try:
+            return _text(switcher.engine_capabilities(raw=bool(args.get("raw", True))))
+        except Exception as exc:  # pragma: no cover
+            log(traceback.format_exc())
+            return _error(f"{type(exc).__name__}: {exc}")
+
+    if name == "list_model_files":
+        try:
+            return _text(switcher.list_model_files(kind=(args.get("kind") or "all")))
+        except Exception as exc:  # pragma: no cover
+            log(traceback.format_exc())
+            return _error(f"{type(exc).__name__}: {exc}")
+
+    if name == "refresh_models":
+        try:
+            return _text(switcher.refresh_models(wait_s=float(args.get("wait_s") or 5)))
+        except Exception as exc:  # pragma: no cover
+            log(traceback.format_exc())
+            return _error(f"{type(exc).__name__}: {exc}")
+
+    mode = (args.get("mode") or "").strip()
+    if not mode:
+        return _error("Missing required argument: mode (img_gen or vid_gen).")
+    action = (args.get("action") or "plan").strip().lower()
+    if action not in ("plan", "auto", "manual"):
+        return _error(f"action={action!r} is not one of plan / auto / manual.")
+    if action == "auto" and not args.get("confirm"):
+        return _error("action='auto' restarts the engine and kills whatever is sampling or "
+                      "queued right now. Run action='plan' once, check the command line, then "
+                      "repeat with action='auto' and confirm=true.",
+                      "or use action='manual' to load the model in the GUI instead")
+
+    common = dict(mode=mode, model=args.get("model"),
+                  components=args.get("components") or None,
+                  steps=args.get("steps"),
+                  extra_args=args.get("extra_args") or None,
+                  width=args.get("width"), height=args.get("height"))
+    try:
+        if action == "manual":
+            res = switcher.manual_guide(mode)
+        elif action == "auto":
+            res = switcher.execute(confirm=True,
+                                   timeout_s=int(args.get("timeout_s") or 180),
+                                   allow_gaps=bool(args.get("allow_gaps")), **common)
+        else:
+            res = switcher.plan(**common)
+    except Exception as exc:  # pragma: no cover
+        log(traceback.format_exc())
+        return _error(f"{type(exc).__name__}: {exc}")
+
+    body = "\n".join(_switch_lines(res, action))
+    if not res.get("ok"):
+        return {"content": [{"type": "text", "text": body}], "isError": True}
+    out = dict(res)
+    out.pop("tokens", None)
+    if isinstance(out.get("command"), dict):
+        out["command"] = out["command"].get("next") if action != "plan" else out["command"]
+    if action == "plan":
+        return _text(body)  # the report above already carries every field
+    return _text(body + "\n\n" + json.dumps(out, ensure_ascii=False, indent=2))
 
 
 def _video_text(res: dict) -> dict:
@@ -905,11 +1171,46 @@ def _video_text(res: dict) -> dict:
     return {"content": [{"type": "text", "text": f"{summary}\n\n{body}" if summary else body}]}
 
 
+def _video_mode_guard(cfg: dict) -> str:
+    """Return a readable reason when the engine cannot serve vid_gen at all.
+
+    v5.0: on an img_gen-only engine ``POST /sdcpp/v1/vid_gen`` answers 400 and
+    the caller used to see a bare engine error. The mode is a property of the
+    loaded model, so the fix is switch_mode -- say that instead.
+    """
+    if core is None:  # pragma: no cover
+        return ""
+    try:
+        base = core.base_url(cfg=cfg)[0]
+        caps = core.capabilities(base, cfg) or {}
+    except Exception:  # pragma: no cover - never block the call on a probe
+        log(traceback.format_exc())
+        return ""
+    if not caps:
+        return ""
+    cur = str(caps.get("current_mode") or "")
+    modes = [str(m) for m in (caps.get("supported_modes") or []) if m]
+    if "vid_gen" in modes:
+        return ""
+    model = (caps.get("model") or {}).get("name") or ""
+    return (
+        "this engine cannot run vid_gen right now: current_mode="
+        f"{cur or 'unknown'}, supported_modes=[{', '.join(modes) or 'unknown'}]"
+        + (f", model={model}" if model else "")
+        + ". The mode comes from the loaded model, so nothing was submitted. "
+        "Load a video model first: switch_mode(mode='vid_gen', action='plan') shows the "
+        "restart command line, action='auto' with confirm=true lets this MCP stop and "
+        "restart the engine on that model, action='manual' gives the GUI steps instead.")
+
+
 def _video_call(name: str, args: dict) -> dict:
     """Engine-native video generation (GUI 视频 → 生成视频)."""
     if video is None:  # pragma: no cover
         return _error(f"video module unavailable: {_VIDEO_IMPORT_ERROR}")
     cfg = core.load_config() if core else {}
+    guard = _video_mode_guard(cfg) if name == "generate_video" else ""
+    if guard:
+        return _error(guard)
     try:
         if name == "list_recipes":
             kind = args.get("kind") or "all"
@@ -1029,6 +1330,9 @@ def call_tool(name: str, args: dict) -> dict:
         return _lipsync_call(name, args or {})
     if name in ("generate_video", "job_status", "cancel_job", "list_recipes"):
         return _video_call(name, args or {})
+    if name in ("switch_mode", "list_dgl_scripts", "engine_capabilities",
+                "list_model_files", "refresh_models"):
+        return _switch_call(name, args or {})
 
     missing = _require_core()
     if missing:
@@ -1077,6 +1381,10 @@ def call_tool(name: str, args: dict) -> dict:
             log(traceback.format_exc())
             return _error(f"{type(exc).__name__}: {exc}")
 
+        clamps = core.workflow.take_clamps()
+        if clamps:
+            res["clamps"] = clamps
+
         if res.get("dry_run"):
             pol = res.get("size_policy") or {}
             lines = ["dry run: nothing was submitted",
@@ -1085,6 +1393,8 @@ def call_tool(name: str, args: dict) -> dict:
                      f"size policy: {json.dumps(pol, ensure_ascii=False)}"]
             if res.get("size_notes"):
                 lines.append("notes: " + " | ".join(res["size_notes"]))
+            if res.get("clamps"):
+                lines.append("clamped: " + _clamp_text(res["clamps"]))
             if res.get("ref"):
                 ref = res["ref"]
                 lines.append(f"reference: {ref['count']} image(s), fit={ref['fit']}, "
@@ -1115,6 +1425,8 @@ def call_tool(name: str, args: dict) -> dict:
         wf = (res.get("params") or {}).get("workflow") or {}
         if wf:
             lines.append("workflow: " + ", ".join(f"{k}={v}" for k, v in wf.items()))
+        if res.get("clamps"):
+            lines.append("clamped: " + _clamp_text(res["clamps"]))
         if res.get("notes"):
             lines.append("notes: " + " | ".join(res["notes"]))
         out = dict(res)
@@ -1245,19 +1557,33 @@ def _call_edit_tool(name: str, args: dict, cfg: dict) -> dict:
             return _error(f"{type(exc).__name__}: {exc}")
 
     if name == "load_model":
+        # LocModel 3.9 serves neither /models/load nor /models/switch (404), so
+        # this tool keeps its name and signature but answers with the paths that
+        # actually work instead of firing four doomed HTTP requests.
         model = (args.get("model") or "").strip()
         if not model:
             return _error("Missing required argument: model.")
+        if switcher is None:  # pragma: no cover
+            return _error("locmodel_switch.py could not be imported: "
+                          f"{_SWITCH_IMPORT_ERROR}")
+        probe = bool(args.get("probe") or
+                     core.cfg_get(cfg, "engine.allow_load_probe", False))
         try:
-            res = editor.load_model(cfg, model, timeout=int(args.get("timeout_s") or 240))
-        except editor.EditError as exc:
-            return _error(str(exc), exc.hint)
+            res = switcher.explain_load_model(cfg, model, probe=probe)
         except Exception as exc:  # pragma: no cover
             log(traceback.format_exc())
             return _error(f"{type(exc).__name__}: {exc}")
-        res["summary"] = (f"model: {res.get('before')} -> {res.get('after')}\n"
-                          f"endpoint: {res.get('endpoint')}\n"
-                          f"confirmed: {res.get('confirmed')}")
+        lines = [res.get("message") or res.get("reason") or "load_model is not available"]
+        for item in res.get("instead") or []:
+            lines.append(f"  -> {item}")
+        if res.get("gui_path"):
+            lines.append(f"  GUI: {res['gui_path']}")
+        if res.get("probe_hint"):
+            lines.append(f"  note: {res['probe_hint']}")
+        if not res.get("ok"):
+            return {"content": [{"type": "text", "text": "\n".join(lines)}], "isError": True}
+        res = dict(res)
+        res["summary"] = "\n".join(lines)
         return _text(res)
 
     init_image = (args.get("init_image") or "").strip()

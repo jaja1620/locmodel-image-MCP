@@ -4,6 +4,92 @@ All notable changes to this project are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning follows [Semantic Versioning](https://semver.org/).
 
+## [5.0.0] — 2026-12-25
+
+Synced with LocModel 3.9.0 (sd-server `master-1173-95bb623-cuda`). 3.9 stopped shipping the
+`/models/load` / `/models/switch` endpoints 4.1 was still probing, tightened `sample_steps` to
+1–100 and `batch_count` to 1–8 in the binary itself, and reports live limits through
+`/sdcpp/v1/capabilities`. Two consequences: parameter values the bridge used to pass through were
+being rejected (or worse, silently queued and stuck), and switching the engine between image and
+video mode was documented as "go click in the GUI" with no programmatic path. 5.0 reads the limits
+from the engine and makes the mode switch an explicit, two-step, reversible operation.
+
+### Added
+
+- **`engine_capabilities` tool** — reads `/sdcpp/v1/capabilities` and reports `current_mode`,
+  `supported_modes`, `generation_model_selection`, the live `limits`
+  (`min/max_width`, `min/max_height`, `max_batch_count`, `max_upscale_*`, `max_queue_size`) and the
+  per-mode `features` map. `raw=true` (default) also returns the untouched engine payload. Every
+  other tool now derives its ranges from this instead of hard-coding 3.6-era numbers.
+- **`switch_mode` tool** — the image/video switch, which the engine cannot do in-process because
+  the mode *is* the loaded model. Three actions:
+  - `plan` (default, read-only): resolves the target recipe, prints the exact command line the
+    engine would be restarted with, and the framesize/steps that would be inherited.
+  - `auto`: stops the current engine and restarts it on the target model. Requires `confirm=true`;
+    the first call always returns the plan instead of acting, because it kills whatever is sampling
+    or queued. Rolls back to the previous command line if the new engine never becomes ready.
+  - `manual`: returns the GUI steps and touches nothing.
+- **`list_model_files` tool** — enumerates available weights by `kind` (`video` / `image` / `all`).
+  When the engine reports an empty `/model-files` list (3.9 does, even after a refresh), the tool
+  falls back to scanning the engine's own `--model-dir` and labels the result
+  `source="local scan of --model-dir ..."` so the provenance is never in doubt.
+- **`refresh_models` tool** — `POST /sdcpp/v1/models/refresh` plus optional wait, for installs that
+  drop new weights in while LocModel is running.
+- **`list_dgl_scripts` tool** — read-only listing of Dynamic Guidance Library scripts
+  (`/sdcpp/v1/dgl/scripts`) plus the local `--dgl-dir` if one was passed. Script *execution* is
+  deliberately left for 5.1: it is a code path, not a parameter.
+
+### Changed
+
+- **`steps` / `hires_steps` / `high_noise_steps` are clamped at 100** — the engine rejects
+  `sample_steps > 100` outright and, in the async queue, used to swallow the job and leave it
+  queued forever. Out-of-range values are now clamped and reported back as
+  `clamps: [{param, requested, applied, range, why}]` plus a `clamped: steps 150 -> 100 (engine
+  range 1 .. 100)` line, so the downgrade is visible instead of silent. Only the upper bound is
+  clamped: a value below the minimum still raises, because `steps=0` is a typo rather than a number
+  worth silently rewriting.
+- **`batch_count` / resolution limits come from the engine** — `engine_limits()` now reports
+  `min_width/height 64`, `max_width/height 4096`, `max_batch_count 8`, `max_upscale 8192` as read
+  from capabilities rather than as constants.
+- **`load_model` is semantic, not aspirational** — it no longer calls four endpoints that 404 on
+  3.9. The signature and meaning are unchanged; the answer now states that the loaded model *is*
+  the mode, tells you whether the requested model is already active, and points at `switch_mode`
+  for a real switch.
+- **Video-mode detection uses `supported_modes`** instead of guessing from recipe keywords, and the
+  `video_mode_required` error now names `switch_mode` as the fix.
+
+### Fixed
+
+- `switch_mode(action="plan")` raised `AttributeError` when a candidate in the model list was not a
+  dict.
+- An orphaned `sd-server` (whose parent `LocModel.exe` had exited) made `switch_mode` refuse with
+  "more than one engine process is running". Orphans are now reported as a warning; only two or more
+  *managed* engines are fatal.
+- Candidate lists are de-duplicated by file name + size, so the same weight reachable through two
+  scan paths no longer appears twice.
+- The single-file installer (`installer/locsetup/__init__.py`) was still stamped `4.0.0`, so a
+  fresh `locmodel-image-setup.exe --serve` answered `serverInfo.version = 4.0.0` while serving 5.0
+  code. Bumped to `5.0.0`.
+- `build/locmodel-image-setup.spec` froze only the seven 4.x payload scripts, so the exe ran without
+  `locmodel_switch.py`, and it did not bundle `difflib`, which `locmodel_workflow.py` now imports for
+  recipe fuzzy matching — inside the frozen exe `locmodel_status` failed with
+  `No module named 'difflib'`. The spec now bundles all eight scripts and lists `difflib` as a
+  hidden import; the rebuilt exe reports 24 tools and `version 5.0.0`.
+- `install/manifest.json` listed 14 payload files but not `scripts/locmodel_switch.py`, which
+  `locmodel_mcp.py` imports. Any repo/manifest-based install since 4.1 shipped without that module
+  and fell back to the "locmodel_switch.py could not be imported" path, i.e. no `switch_mode` at
+  all. The module is now part of the payload (15 files) and every hash was recomputed.
+
+### Unchanged (deliberately)
+
+- The 19 pre-existing tools keep their signatures and semantics. 5.0 is additive: five new tools,
+  plus clamps and limits that only ever narrow an invalid request.
+- Lip-sync, editing and the CLI bridge are untouched.
+
+### Tool surface
+
+19 → 24. Workflow parameter surface: 68 keys (66 with a payload path).
+
 ## [4.1.0] — 2026-11-27
 
 Synced with LocModel 3.6.5. The engine had grown a reference-image channel that this bridge never

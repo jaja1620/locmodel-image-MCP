@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "locmodel-image"
-version = "4.1.0"
+version = "5.0.0"
 description = "Zero-dependency bridge that exposes a local LocModel / stable-diffusion.cpp engine as an MCP server and CLI: prompt-to-image, mask-based region editing, text/image-to-video (vid_gen) and the built-in InfiniteTalk lip-sync pipeline"
 readme = "README.md"
 requires-python = ">=3.8"

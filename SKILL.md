@@ -1,7 +1,7 @@
 ---
 name: locmodel-image
 description: 用本机 LocModel（stable-diffusion.cpp / sd-server）的离线引擎出图、改图、生成视频与做对口型视频。当用户要求「画一张 / 生成图片 / 出个图 / 给我几张方案草图 / 把这段描述画出来 / 生成配图」，或要求「改这张图 / 把图里的 X 换成 Y / 在图上加个东西 / 只改这块 / 局部重绘 / 在这张图基础上重画」且希望用本机模型、离线处理时使用。覆盖提示词优化、参数选择、掩码标注、局部重绘与整图重画、参考图改图（保持人物/主体不变只改指定内容）、模型选择与切换、调用入口（MCP 工具或 CLI）、失败排查全流程。不适用：需要精确文字排版的海报（本地扩散模型文字拼写不可靠）、需要联网检索的图。视频部分覆盖 LocModel「视频」选项卡下的两个子界面：「生成视频」（引擎 vid_gen：文生/图生视频）与「对口型视频」（InfiniteTalk + Wan2.1-I2V-14B-480P 独立管线，上传人物图片/视频 + 音频让嘴型跟着唱）。对口型视频必须由用户在 LocModel 里下载并挂载专用模型与运行环境，未挂载将导致整体任务失败，无降级路径。
-version: 4.1.0
+version: 5.0.0
 license: MIT
 ---
 
@@ -14,7 +14,7 @@ license: MIT
 
 | 形态 | 入口 | 适用 |
 | --- | --- | --- |
-| **MCP 工具**（首选） | 图片：`generate_image` / `ref_edit` / `edit_image` / `redraw_image` / `list_edit_models` / `load_model` / `locmodel_status` / `list_models` / `engine_doctor` / `engine_discover`；视频：`generate_video` / `job_status` / `cancel_job` / `list_recipes`（子界面「生成视频」）、`lipsync_status` / `lipsync_generate`（子界面「对口型视频」） | 客户端支持 MCP 时，工具直挂、有 schema 约束，不依赖模型是否"想起"读文档 |
+| **MCP 工具**（首选） | 图片：`generate_image` / `ref_edit` / `edit_image` / `redraw_image` / `list_edit_models` / `load_model` / `locmodel_status` / `list_models` / `engine_doctor` / `engine_discover`；视频：`generate_video` / `job_status` / `cancel_job` / `list_recipes`（子界面「生成视频」）、`lipsync_status` / `lipsync_generate`（子界面「对口型视频」）；模式与引擎自检（v5.0 新增）：`switch_mode` / `engine_capabilities` / `list_model_files` / `refresh_models` / `list_dgl_scripts` | 客户端支持 MCP 时，工具直挂、有 schema 约束，不依赖模型是否"想起"读文档 |
 | **CLI 桥接器** | `python scripts/locmodel_image.py <子命令>`（图片）；`... video <子命令>`（生成视频）；`... lipsync status|run`（对口型视频） | 脚本化、批处理、无 MCP 环境、排障 |
 
 ## 能力边界（必须先判断）
@@ -118,7 +118,7 @@ GUI 用自己的面板状态把该文件回写覆盖，改完当场就被抹掉�
 | --- | --- | --- | --- |
 | **`cfg`**（别名 `cfg_scale`、`txt_cfg`） | 引擎面板值（flux 系实测 1.0，SD 系常见 7.0） | 0–30 | 1.0–1.5 保构图；2.0+ 更贴提示词但易过曝 |
 | **`img_cfg`** | 空（关闭） | 0–30 | 图像条件分支的 CFG，图生图时才用 |
-| **`steps`**（`sample_steps`） | 引擎面板值（flux 蒸馏系实测 4，SD 系常见 20） | 1–200 | turbo/flow 模型 4–12 就够；>30 收益看不见、时间翻倍 |
+| **`steps`**（`sample_steps`） | 引擎面板值（flux 蒸馏系实测 4，SD 系常见 20） | 1–100（引擎硬上限） | turbo/flow 模型 4–12 就够；>30 收益看不见、时间翻倍。写超 100 会被钳到 100 并回告 `clamped: steps 150 -> 100` |
 | **`sampler`**（`sample_method`） | 引擎面板值（常见 euler） | 22 种，见 `params list` | 不指定就别指定；`dpm++2m` 是通用升级项 |
 | **`scheduler`** | `default` | 19 种，见 `params list` | `karras`/`beta` 更锐，`sgm_uniform` 更顺；`default` 由引擎按模型映射 |
 | **`flow_shift`** | 空（自动） | 0–100 | flow matching 模型的低频结构权重，2–5 有感知 |
@@ -144,7 +144,7 @@ GUI 用自己的面板状态把该文件回写覆盖，改完当场就被抹掉�
 | `hires_upscaler` | 引擎值 | `None` `Lanczos` `Nearest` `Latent` `Latent (nearest)` `Latent (nearest-exact)` `Latent (antialiased)` `Latent (bicubic)` `Latent (bicubic antialiased)` | **照抄引擎拼写，Latent 系括号前有空格**；工具会做模糊匹配，但别自己发明写法。Latent 系保细节，Lanczos 最快 |
 | `hires_scale` | 2.0 | 1–8 | 按倍数放大，2.0 = 边长翻倍、像素 4 倍；与 `hires_target_*` 二选一，给了目标尺寸就以目标尺寸为准 |
 | `hires_target_width` / `hires_target_height` | 0（不指定） | 64–8192 | 目标尺寸，上限受引擎 `limits.max_upscale_*` 约束（本机 8192） |
-| `hires_steps` | 0（=沿用主步数） | 1–200 | 第二遍步数 |
+| `hires_steps` | 0（=沿用主步数） | 1–100（引擎硬上限） | 第二遍步数 |
 | `hires_denoising_strength` | 0.7 | 0–1 | 0.3–0.5 保原图，>0.6 开始重画 |
 | `hires_upscale_tile_size` | 128 | 0–4096 | 大图分块放大，0 = 不分块 |
 | `hires_custom_sigmas` | 空 | sigma 列表 | 自定义第二遍噪声表，一般不动 |
@@ -177,7 +177,7 @@ GUI 用自己的面板状态把该文件回写覆盖，改完当场就被抹掉�
 
 | 参数 | 默认 | 取值 |
 | --- | --- | --- |
-| `high_noise_steps` | 引擎值 | 1–200 |
+| `high_noise_steps` | 引擎值 | 1–100（引擎硬上限） |
 | `high_noise_cfg` | 引擎值 | 0–30 |
 | `high_noise_sampler` | 引擎值 | 22 种采样器 |
 
@@ -389,7 +389,13 @@ LocModel 的「视频」选项卡下并排两个子界面，底层实现完全�
 locmodel_image.py video status        # 或 MCP: generate_video(dry_run=true 前置不查这个)
 ```
 
-`mode.current_mode` 不是 `vid_gen` 时，工具会报 `video_mode_required`；此时让用户在 LocModel「视频 → 生成视频」页面点一次生成（GUI 会把引擎切到该模式），或先跑一次 GUI。**不要**用 `load_model` 去"切模式"，那是图像模型接口。
+`mode.current_mode` 不是 `vid_gen` 时，工具会报 `video_mode_required`。切模式走 `switch_mode`，三步：
+
+1. `switch_mode(mode="vid_gen", action="plan")`（默认就是 `plan`，只读）——返回目标命令行与将继承的尺寸/步数，先看一眼再动手；
+2. `switch_mode(mode="vid_gen", action="auto", confirm=true)`——**会杀掉当前引擎进程**（正在跑的作业、排队的作业全部中断），按解析出的目标模型重启，失败自动回滚到原命令行；不加 `confirm=true` 只会再返回一次 plan；
+3. 不想让 Agent 动进程就 `action="manual"`，只拿 GUI 步骤：LocModel「视频 → 生成视频」页面点一次生成，GUI 会把引擎切过去。
+
+**不要**用 `load_model` 去"切模式"：3.9 没有加载接口，`load_model` 只回答目标模型是否已加载，并在需要时指向 `switch_mode`。
 
 关键参数（MCP `generate_video` 与 CLI `video generate` 同名）：
 
@@ -563,7 +569,7 @@ python scripts/locmodel_image.py lipsync run --image "D:/me.jpg" --audio "D:/son
 | `bad_arguments` + mask | — | 掩码空白、覆盖整图、不是 8-bit PNG、带 Adam7 交错 | 空白说明没画上；整图覆盖请改用 `redraw_image`；PNG 重导出为 8-bit 非交错 |
 | 改图后接缝明显 | — | `strength` 太高或 `mask_blur` 太小 | 降 `strength`、加 `mask_blur`、扩 `inpaint_padding` |
 | 掩码内几乎没变化 | — | `strength` 太低，或提示词没描述"变成什么" | `strength` 提到 0.8 以上；提示词写具体名词而非"换一下" |
-| `video_mode_required` | — | 引擎当前实例不是 `vid_gen` 模式（图像实例与视频实例互斥） | 让用户在 LocModel「视频 → 生成视频」点一次生成切模式；不要用 `load_model` 切 |
+| `video_mode_required` | — | 引擎当前实例不是 `vid_gen` 模式（图像实例与视频实例互斥） | 先 `switch_mode(action="plan")` 看方案，再 `switch_mode(action="auto", confirm=true)` 由桥接器重启引擎；或 `action="manual"` 拿 GUI 步骤 |
 | `RAM weight capacity exceeded` → `generate_video returned no results` | 2 | umt5-xxl Q8 文本编码器要 ≥6 GB 空闲内存 | 关掉占内存的程序；换更小的编码器或先用 480P 小配置 |
 | 视频 job 一直 `queued` | — | 引擎单 slot，视频一次只跑一个作业 | 等前一个跑完；`job_status` 会返回 `queue_position` |
 | job `failed` 且已经过了 10 分钟才查 | — | 引擎只保留完成结果 600 秒 | 重新提交；下次拿到 `job_id` 立刻轮询 |

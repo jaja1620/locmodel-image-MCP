@@ -62,7 +62,7 @@ from pathlib import Path
 
 import locmodel_workflow as workflow
 
-VERSION = "4.1.0"
+VERSION = "5.0.0"
 APP_NAME = "locmodel-image"
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -1067,6 +1067,22 @@ def _model_hint(obj) -> str:
     return ""
 
 
+def _recipe_meta_of(rec: dict) -> dict:
+    """Flatten one sd-server recipe into the shape workflow.set_recipe_meta wants."""
+    feats = rec.get("effective_features") or rec.get("features") or {}
+    meta = {"id": rec.get("id") or rec.get("name") or rec.get("file"),
+            "size_multiple": rec.get("size_multiple"),
+            "defaults": rec.get("defaults"),
+            "slots": rec.get("slots"),
+            "modes": rec.get("modes"),
+            "required_any": rec.get("required_any")}
+    if isinstance(feats, dict):
+        meta["effective_features"] = feats
+        if "ref_images" in feats:
+            meta["ref_images"] = bool(feats.get("ref_images"))
+    return {k: v for k, v in meta.items() if v is not None}
+
+
 def recipe_probe(base: str, cfg: dict, caps: dict | None = None,
                  refresh: bool = False) -> dict:
     """Read the running recipe out of ``/sdcpp/v1/recipes`` and adopt its facts.
@@ -1100,32 +1116,32 @@ def recipe_probe(base: str, cfg: dict, caps: dict | None = None,
             hints.add(workflow._squash(name))
 
     meta: dict = {}
-    for rec in recs:
-        if not isinstance(rec, dict):
+    level = "none"
+    rank = {"L0": 3, "L1": 2, "L2": 1, "none": 0}
+    # v5.0: sd-server never says which recipe is live, and the old exact-key
+    # intersection missed quantised files ("z_image_turbo-Q4_K.gguf" vs recipe
+    # "z-image-turbo"), so every call fell back to @current and lost the
+    # recipe's effective_features (that is where ref_capable used to lie).
+    # Try every name we know and keep the strongest match.
+    for raw in (caps.get("model"), rr.get("model"), rr.get("id"), rr.get("name")):
+        if not raw:
             continue
-        keys = set()
-        for field in ("id", "name", "model", "file", "filename", "path"):
-            val = rec.get(field)
-            if val:
-                keys.add(workflow._squash(Path(str(val)).stem))
-                keys.add(workflow._squash(str(val)))
-        if not (keys & hints):
-            continue
-        feats = rec.get("effective_features") or rec.get("features") or {}
-        meta = {"id": rec.get("id") or rec.get("name") or rec.get("file"),
-                "size_multiple": rec.get("size_multiple"),
-                "defaults": rec.get("defaults"),
-                "slots": rec.get("slots"),
-                "modes": rec.get("modes")}
-        if isinstance(feats, dict) and "ref_images" in feats:
-            meta["ref_images"] = bool(feats.get("ref_images"))
-        break
+        rec, lvl = workflow.match_recipe(str(raw), recs)
+        if rec is not None and rank.get(lvl, 0) > rank.get(level, 0):
+            meta = _recipe_meta_of(rec)
+            meta["match_level"] = lvl
+            level = lvl
+        if level == "L0":
+            break
     if not meta and rr:
         meta = {"id": rr.get("id"), "size_multiple": rr.get("size_multiple"),
-                "ref_images": rr.get("ref_images")}
+                "ref_images": rr.get("ref_images"), "match_level": "runtime"}
     meta = {k: v for k, v in meta.items() if v is not None}
     if meta:
         workflow.set_recipe_meta(meta)
+        # the running recipe decides what a knob actually does: let its
+        # effective_features win over the engine's union-of-everything block
+        workflow.adopt_recipe_features(meta.get("effective_features"))
     return meta
 
 
@@ -1352,8 +1368,15 @@ def generate(prompt: str = "", cfg: dict | None = None, *, negative_prompt: str 
     ref_notes: list[str] = []
     if ref_active:
         if workflow.ref_capable() is False:
-            ref_notes.append("the loaded recipe does not advertise ref_images; the request is "
-                             "sent anyway, but verify the result before relying on it")
+            # v5.0: v4.1.0 only added a note here, so the job ran as plain
+            # text-to-image and the caller assumed identity was anchored.
+            raise BridgeError(
+                "the loaded recipe does not expose ref_images "
+                f"({workflow.RECIPE_META.get('id') or 'unknown recipe'}): the engine would "
+                "drop the reference and return plain text-to-image",
+                "ref_unsupported",
+                "use a ref-capable model (flux-2-klein-4b / qwen-image-edit) via switch_mode, "
+                "or use edit_image with init_image for a similar effect")
         if fit == "image" and not explicit_size and not aspect:
             raise BridgeError('ref_fit="image" needs an explicit width/height (or an aspect preset)',
                               "bad_arguments",
@@ -1659,6 +1682,25 @@ def doctor(cfg: dict | None = None) -> dict:
             json.dumps(workflow.RECIPE_META, ensure_ascii=False) if workflow.RECIPE_META
             else "no recipe matched (engine older than 3.6, or /sdcpp/v1/recipes unavailable)",
             "warn" if not workflow.RECIPE_META else "info")
+        # v5.0: one section that answers "would this recipe actually run?" --
+        # which component slots it wants, which ones the running command line
+        # already supplies, and which features the recipe switches off.
+        meta = workflow.RECIPE_META or {}
+        slots = [s for s in (meta.get("slots") or []) if isinstance(s, dict) and s.get("id")]
+        cmd = _process_cmdlines(cfg) or ""
+        want = [str(s["id"]) for s in slots]
+        have = [sid for sid in want if f"--{sid.replace('_', '-')}" in cmd]
+        missing = [sid for sid in want if sid not in have
+                   and next((bool(s.get("required")) for s in slots if s["id"] == sid), False)]
+        eff = meta.get("effective_features") or {}
+        disabled = sorted(k for k, v in eff.items() if v is False)
+        ready = {
+            "recipe": meta.get("id"), "match_level": meta.get("match_level"),
+            "slots": want, "slots_on_command_line": have, "slots_missing": missing,
+            "disabled_features": disabled,
+        }
+        add("recipe_readiness", not missing, json.dumps(ready, ensure_ascii=False),
+            "warn" if missing else "info")
 
     gpu = gpu_memory()
     add("gpu", gpu is not None, json.dumps(gpu, ensure_ascii=False) if gpu else "not detected (CPU / unknown vendor)", "warn")

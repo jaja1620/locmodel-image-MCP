@@ -95,14 +95,14 @@ JSON-RPC）与 **skill**（`SKILL.md`，纯 Markdown）：
 # Windows
 $d = Join-Path $env:TEMP 'locmodel-image-install'
 New-Item -ItemType Directory -Force -Path $d | Out-Null
-Invoke-WebRequest 'https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v4.1.0/install/install-from-repo.ps1' `
+Invoke-WebRequest 'https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v5.0.0/install/install-from-repo.ps1' `
   -OutFile "$d\install-from-repo.ps1" -UseBasicParsing
 powershell -NoProfile -ExecutionPolicy Bypass -File "$d\install-from-repo.ps1"
 ```
 
 ```sh
 # Linux / macOS
-curl -fsSL https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v4.1.0/install/install-from-repo.sh -o /tmp/locmodel-install.sh
+curl -fsSL https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v5.0.0/install/install-from-repo.sh -o /tmp/locmodel-install.sh
 sh /tmp/locmodel-install.sh
 ```
 
@@ -120,7 +120,7 @@ Marvis 与 WorkBuddy 运行时自己管配置，所以改为打印可直接粘�
 | `-DryRun` / `--dry-run` | 只打印计划，不写盘 |
 
 离线安装：到 [Releases](https://github.com/jaja1620/locmodel-image-MCP/releases) 下载
-`locmodel-image-repo-install-v4.1.0.zip`，解压后执行
+`locmodel-image-repo-install-v5.0.0.zip`，解压后执行
 `.\install\install-from-repo.ps1 -Source local -FromPath .`
 
 完整说明（载荷清单、退出码、卸载步骤）：
@@ -129,7 +129,7 @@ Marvis 与 WorkBuddy 运行时自己管配置，所以改为打印可直接粘�
 
 **把安装交给 AI 智能体** —— 只需给它这一句：
 
-> 读 `https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v4.1.0/install/AGENT-INSTALL.md`，
+> 读 `https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v5.0.0/install/AGENT-INSTALL.md`，
 > 按它把 locmodel-image（MCP 服务器 + 配套 skill）装到本机。
 
 [`install/AGENT-INSTALL.md`](install/AGENT-INSTALL.md) 是自洽的安装规范：确切 URL、各系统两个落点
@@ -338,7 +338,7 @@ stdio 传输，指向 `scripts/locmodel_mcp.py` 即可。若自发现在本机�
 | `edit_image` | init_image（必填）、prompt（必填）、mask_image 或 regions、strength、negative_prompt、model、steps、sampler、cfg_scale、seed、mask_blur、inpaint_padding、channel、out_dir、filename_prefix、verify、dry_run | 改图路径、掩码统计、`selection`（实际用哪个模型）、`verify` 校验块 |
 | `redraw_image` | init_image（必填）、prompt（必填）、strength，其余同上（无掩码参数） | 重画路径、`selection`、`verify` |
 | `list_edit_models` | — | 模型、族/优先级、能否局部重绘、自动选择结果 |
-| `load_model` | name（必填）、timeout | 加载/切换引擎模型，并回读核对是否生效 |
+| `load_model` | name（必填）、timeout | 目标模型是否已加载，以及 3.9 为何没有进程内加载接口；真正切模式用 `switch_mode` |
 | `list_models` | — | 引擎报告的模型列表 |
 | `engine_doctor` | — | 逐项自检结果 |
 | `engine_discover` | — | 强制重扫端口并返回结果 |
@@ -346,10 +346,17 @@ stdio 传输，指向 `scripts/locmodel_mcp.py` 即可。若自发现在本机�
 | `job_status` | `job_id`（必填）、`output_dir`、`filename_prefix`、`save_result` | 状态、进度、队列位置、完成后落盘的绝对路径 |
 | `cancel_job` | `job_id`（必填） | 取消结果 |
 | `list_recipes` | `kind`（可选 `video`） | 引擎 recipe 列表（3.6.x 起） |
+| `engine_capabilities` | `raw` | `current_mode`、`supported_modes`、实时 `limits`（宽高、批量、放大、队列）与各模式 `features`；`raw=false` 丢弃引擎原始报文 |
+| `switch_mode` | `mode`、`action`（`plan` / `auto` / `manual`）、`model`、`confirm`、`components`、`steps`、`width`、`height`、`extra_args`、`timeout_s`、`allow_gaps` | `plan`：目标命令行与将继承的尺寸/步数；`auto`：重启结果及目标模式是否起来（失败自动回滚）；`manual`：GUI 操作步骤 |
+| `list_model_files` | `kind`（`video` / `image` / `all`） | 按用途分类的权重文件，附 `source` = `engine` 或 `local scan of --model-dir ...` |
+| `refresh_models` | `wait_s` | 引擎是否重新扫描了模型目录 |
+| `list_dgl_scripts` | — | 引擎上报的 DGL 脚本、本地 `--dgl-dir` 目录，以及列表为空时的原因 |
 | `lipsync_status` | — | 对口型管线体检：`ok`、实际版本与理由、13 个必需件路径、`missing`、路径、硬件 |
 | `lipsync_generate` | `image`（必填）、`audio`（必填）、`prompt`、`negative`、`res`、`width`、`height`、`crop`、`steps`、`accel`、`seed`、`max_seconds`、`vocals`、`color_fix`、`crf`、`vae_tiled`、`sage`、`output_dir` | 成片 mp4 绝对路径（未挂载模型时直接 `lipsync_not_mounted`） |
 
 `generate_image` 失败时返回 `isError: true` 并附可执行 `hint`，Agent 能据此调整而不是盲目重试。
+
+超出引擎实时范围的参数会被钳制而不是静默丢弃：`steps` / `hires_steps` / `high_noise_steps` 上限 100，回告 `clamped: steps 150 -> 100 (engine range 1 .. 100)`。只钳上界：低于下界仍报错，`steps=0` 是笔误而不是值得静默改写的数据。引擎不认识的键会被剥离并在同一处列出。
 
 ---
 
@@ -384,7 +391,7 @@ python scripts/locmodel_image.py params show --param cfg
 | --- | --- | --- | --- |
 | `cfg` | `cfg_scale`、`txt_cfg` | 0–30 | 提示词跟随度 vs 高光过曝 |
 | `img_cfg` | — | 0–30 | 图像条件分支；留空即关闭 |
-| `steps` | `sample_steps` | 1–200 | turbo/flow 模型 8–12 即到顶 |
+| `steps` | `sample_steps` | 1–100（引擎硬上限，超出钳制并回告） | turbo/flow 模型 8–12 即到顶 |
 | `sampler` | `sample_method` | 22 项 | `euler` 是最稳的默认 |
 | `scheduler` | — | 19 项 | `karras`/`beta` 更锐，`sgm_uniform` 更柔 |
 | `flow_shift` | — | 0–100 | flow-matching 模型，2–5 有可见差异 |

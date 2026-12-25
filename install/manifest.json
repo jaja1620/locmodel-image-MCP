@@ -1,11 +1,11 @@
 {
   "schema": "locmodel-image.repo-install/1",
   "name": "locmodel-image",
-  "version": "4.1.0",
-  "ref": "v4.1.0",
+  "version": "5.0.0",
+  "ref": "v5.0.0",
   "repo": "jaja1620/locmodel-image-MCP",
-  "raw_base": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v4.1.0",
-  "asset_zip": "https://github.com/jaja1620/locmodel-image-MCP/releases/download/v4.1.0/locmodel-image-repo-install-v4.1.0.zip",
+  "raw_base": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v5.0.0",
+  "asset_zip": "https://github.com/jaja1620/locmodel-image-MCP/releases/download/v5.0.0/locmodel-image-repo-install-v5.0.0.zip",
   "entrypoints": {
     "mcp_stdio": "scripts/locmodel_mcp.py",
     "cli": "scripts/locmodel_image.py",
@@ -21,49 +21,57 @@
       "path": "scripts/locmodel_mcp.py",
       "role": "mcp",
       "required": true,
-      "bytes": 68947,
-      "sha256": "e46e71923d665b3c36897763e8a8443e80dac5c68aedf71b7a25477d7cae2a54",
-      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v4.1.0/scripts/locmodel_mcp.py"
+      "bytes": 86810,
+      "sha256": "d3d5e225c2e54e93643b5f395ca6dfa0fca5ced6fcbd799072416288153f82a7",
+      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v5.0.0/scripts/locmodel_mcp.py"
     },
     {
       "path": "scripts/locmodel_image.py",
       "role": "mcp",
       "required": true,
-      "bytes": 89475,
-      "sha256": "f6d4e778597e8f4ff683bf0e67d9c1bb335dd1c7daca3ad33ca945bb1d0ebb42",
-      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v4.1.0/scripts/locmodel_image.py"
+      "bytes": 94011,
+      "sha256": "c6f9d8facdf95568ca82f6f3779a147bff2e378f6d6b9d000437909d4eb23dc2",
+      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v5.0.0/scripts/locmodel_image.py"
     },
     {
       "path": "scripts/locmodel_edit.py",
       "role": "mcp",
       "required": true,
-      "bytes": 62691,
-      "sha256": "188d21de2d7da704ccbbba067b9ac9c876f3af871e6c768d9a1e9f944de390c1",
-      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v4.1.0/scripts/locmodel_edit.py"
+      "bytes": 64185,
+      "sha256": "99e18dc21f3cc6a886f959aece33589402a9dd5e2eaa1df7130c8da4221f49e2",
+      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v5.0.0/scripts/locmodel_edit.py"
     },
     {
       "path": "scripts/locmodel_workflow.py",
       "role": "mcp",
       "required": true,
-      "bytes": 38082,
-      "sha256": "4c23e136b10bc8680b94d9d72bb6ff85845b3173856b2e01fe73c1d1a317c240",
-      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v4.1.0/scripts/locmodel_workflow.py"
+      "bytes": 48821,
+      "sha256": "309a494b74eba77f66dabb31edadc796bb5284c8837ae3ce34043802452b90db",
+      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v5.0.0/scripts/locmodel_workflow.py"
     },
     {
       "path": "scripts/locmodel_video.py",
       "role": "mcp",
       "required": true,
-      "bytes": 30187,
-      "sha256": "67e2edbdf18b96bc37834ec8e09c485d47cfbaaa1e109f6b55e2debf54a14398",
-      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v4.1.0/scripts/locmodel_video.py"
+      "bytes": 30836,
+      "sha256": "dc75ef8329d9a31e0693e37db5fec54aa45a0db2d47d4d2968ea090ae709fbee",
+      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v5.0.0/scripts/locmodel_video.py"
+    },
+    {
+      "path": "scripts/locmodel_switch.py",
+      "role": "mcp",
+      "required": true,
+      "bytes": 49754,
+      "sha256": "1fb7a004d80c8a42bf1771f8a408be2659ef14c1c1c42f2e10f04ef227123545",
+      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v5.0.0/scripts/locmodel_switch.py"
     },
     {
       "path": "scripts/locmodel_lipsync.py",
       "role": "mcp",
       "required": true,
-      "bytes": 44310,
-      "sha256": "79f09a928168f5ff0f23e00f1332015fc9f9201069dfc41ce225383dee1ca09e",
-      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v4.1.0/scripts/locmodel_lipsync.py"
+      "bytes": 45310,
+      "sha256": "872d4b5f18c06c41d253544a0dbc923312825b04fa4dba45acb3c83f6225f385",
+      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v5.0.0/scripts/locmodel_lipsync.py"
     },
     {
       "path": "scripts/lipsync_runner_embed.py",
@@ -71,23 +79,23 @@
       "required": true,
       "bytes": 62818,
       "sha256": "474a46c39593071773c8f8421d946b2210df24803876c6c91ccb5ae76bc81555",
-      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v4.1.0/scripts/lipsync_runner_embed.py"
+      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v5.0.0/scripts/lipsync_runner_embed.py"
     },
     {
       "path": "SKILL.md",
       "role": "skill",
       "required": true,
-      "bytes": 46753,
-      "sha256": "47a8790e8d8afe8fc7b6ea9f5e11cbfbe22b6af8582ab195b8bf79513dbd2706",
-      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v4.1.0/SKILL.md"
+      "bytes": 48301,
+      "sha256": "8d993e5ff4ad1e0f9c250b24e41dc76b1ff19474fbe0bc5b3d7d96382c6181af",
+      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v5.0.0/SKILL.md"
     },
     {
       "path": "pyproject.toml",
       "role": "meta",
       "required": false,
-      "bytes": 1273,
-      "sha256": "27c4fb68a004779c0724dff12d36d4c55e7691aa13238dc7f64f65a42d843158",
-      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v4.1.0/pyproject.toml"
+      "bytes": 1303,
+      "sha256": "7ee90b73f0d923961652af4f89de9f6728dfd79e3099270d14178b6e74c4acb1",
+      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v5.0.0/pyproject.toml"
     },
     {
       "path": "LICENSE",
@@ -95,39 +103,39 @@
       "required": false,
       "bytes": 1084,
       "sha256": "c50ec9766d8c0879b815d0fc45c823a516fd69c4b806f70cb266cd0dc9e6a9c5",
-      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v4.1.0/LICENSE"
+      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v5.0.0/LICENSE"
     },
     {
       "path": "README.md",
       "role": "doc",
       "required": false,
-      "bytes": 47905,
-      "sha256": "b60d8972caad8bac63623ff6f495a953ce0a28cc8fce6a4f04b28c019f8eea19",
-      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v4.1.0/README.md"
+      "bytes": 50325,
+      "sha256": "2f1f42e205082849185c1d522b3aa23d0e1e31f75efee683f897145afa8b1e4d",
+      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v5.0.0/README.md"
     },
     {
       "path": "docs/INSTALL-FROM-REPO.md",
       "role": "doc",
       "required": false,
-      "bytes": 7933,
-      "sha256": "d5f7f57da10d1672143732a0d41f99bfd980994b42c4a5aeb322e1692808dde4",
-      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v4.1.0/docs/INSTALL-FROM-REPO.md"
+      "bytes": 8108,
+      "sha256": "cde354eef98d9a0a3a947f60fd4ae5913d0f2dca53c054e2c22b439fd11b6e13",
+      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v5.0.0/docs/INSTALL-FROM-REPO.md"
     },
     {
       "path": "docs/INSTALL-FROM-REPO.zh-CN.md",
       "role": "doc",
       "required": false,
-      "bytes": 7297,
-      "sha256": "32bcf75590fe2c5586bf5d0166e8a7d145503b68ff83c3479b6762d7b5125f0b",
-      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v4.1.0/docs/INSTALL-FROM-REPO.zh-CN.md"
+      "bytes": 7464,
+      "sha256": "b87e707900815dc77a6c4b0fc3bbbca1f46fc9e03d5392807be70a6fd72cc92e",
+      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v5.0.0/docs/INSTALL-FROM-REPO.zh-CN.md"
     },
     {
       "path": "install/AGENT-INSTALL.md",
       "role": "doc",
       "required": false,
-      "bytes": 13285,
-      "sha256": "7960704ab9cc892a401aac1161da9a4b7d4584727ba76fce8f2db9cbc93422e4",
-      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v4.1.0/install/AGENT-INSTALL.md"
+      "bytes": 13549,
+      "sha256": "44e420ae4b2a0d220d5a2fd0afdc01acda05db1d201ca3a43f6e229ed0ef26d7",
+      "raw": "https://raw.githubusercontent.com/jaja1620/locmodel-image-MCP/v5.0.0/install/AGENT-INSTALL.md"
     }
   ],
   "hosts_source": "install/hosts.json",

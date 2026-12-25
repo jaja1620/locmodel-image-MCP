@@ -22,8 +22,11 @@ fails loudly with the legal range / enumeration instead of dropping keys.
 from __future__ import annotations
 
 import copy
+import difflib
+import re
+from pathlib import Path
 
-VERSION = "4.1.0"
+VERSION = "5.0.0"
 
 # --- enumerations measured on sd-server master-1050 (58bb3c1) ---------------
 # These are the *offline* baseline. Whenever the engine is reachable the real
@@ -72,11 +75,36 @@ RECIPE_META: dict = {}
 def set_recipe_meta(meta: dict | None) -> dict:
     """Merge live recipe facts (id / size_multiple / defaults / slots) in place."""
     if isinstance(meta, dict):
-        for key in ("id", "size_multiple", "defaults", "slots", "ref_images", "modes"):
+        for key in ("id", "size_multiple", "defaults", "slots", "ref_images", "modes",
+                    "effective_features", "disabled_features", "match_level",
+                    "required_any", "steps_limit"):
             val = meta.get(key)
             if val is not None:
                 RECIPE_META[key] = val
     return dict(RECIPE_META)
+
+
+def adopt_recipe_features(effective: dict | None) -> dict:
+    """Make one recipe's ``effective_features`` outrank the coarse capability flags.
+
+    sd-server's ``/capabilities`` answers with the union of everything the
+    engine build can do; the running recipe is what actually decides whether a
+    knob does anything. v4.1.0 reported ``ref_capable=true`` on z-image-turbo
+    precisely because the coarse block was merged last. Overriding here keeps
+    one source of truth per feature and returns what had to be corrected.
+    """
+    if not isinstance(effective, dict) or not effective:
+        return {}
+    changed: dict = {}
+    for key, val in effective.items():
+        if not isinstance(val, bool):
+            continue
+        if key in FEATURES and FEATURES[key] != val:
+            changed[key] = {"engine_says": FEATURES[key], "recipe_says": val}
+        FEATURES[key] = val
+    if changed:
+        RECIPE_META["feature_overrides"] = changed
+    return changed
 
 
 def size_multiple(cfg_multiple=None) -> int:
@@ -106,7 +134,7 @@ SPEC: dict[str, dict] = {
                     min=0.0, max=30.0, core=True, label="image CFG (img2img side)",
                     note="only used when the workflow runs the conditional image branch; null disables it"),
     "steps": dict(path=("sample_params", "sample_steps"), kind="int",
-                  min=1, max=200, core=True, alias=("sample_steps",),
+                  min=1, max=100, clamp=True, core=True, alias=("sample_steps",),
                   label="sampling steps",
                   note="turbo/flow models are done at 8-12; above 30 the gain is invisible and the wait doubles"),
     "sampler": dict(path=("sample_params", "sample_method"), kind="enum",
@@ -165,7 +193,7 @@ SPEC: dict[str, dict] = {
     "hires_target_height": dict(path=("hires", "target_height"), kind="int",
                                 min=64, max=8192, core=False, group="hires",
                                 label="hires target height"),
-    "hires_steps": dict(path=("hires", "steps"), kind="int", min=1, max=200,
+    "hires_steps": dict(path=("hires", "steps"), kind="int", min=1, max=100, clamp=True,
                         core=False, group="hires", label="hires second-pass steps"),
     "hires_denoising_strength": dict(path=("hires", "denoising_strength"),
                                      kind="float", min=0.0, max=1.0, core=False,
@@ -221,7 +249,7 @@ SPEC: dict[str, dict] = {
 
     # ---------------- folded: high noise (dual-model models) --------------
     "high_noise_steps": dict(path=("high_noise_sample_params", "sample_steps"),
-                             kind="int", min=1, max=200, core=False,
+                             kind="int", min=1, max=100, clamp=True, core=False,
                              group="high_noise", label="high-noise steps"),
     "high_noise_cfg": dict(path=("high_noise_sample_params", "guidance", "txt_cfg"),
                            kind="float", min=0.0, max=30.0, core=False,
@@ -282,6 +310,59 @@ SPEC: dict[str, dict] = {
                              core=False, group="control", label="control strength"),
     "control_type": dict(path=("control_type",), kind="str", core=False, group="control",
                          label="control type (e.g. canny / depth)"),
+
+    # ---------------- folded: LocModel 3.9 additions -----------------------
+    # every key below is optional and has no default: nothing is sent unless the
+    # caller sets it, so the image path keeps behaving exactly as it did in 4.1
+    "ip_adapter_strength": dict(path=("ip_adapter_strength",), kind="float",
+                                min=0.0, max=4.0, nullable=True, core=False,
+                                group="ipadapter", feature="ip_adapter",
+                                label="IP-Adapter strength"),
+    "upscale_repeats": dict(path=("upscale_repeats",), kind="int", min=1, max=8,
+                            core=False, group="upscale", label="upscale repeats"),
+    "fps": dict(path=("fps",), kind="int", min=1, max=120, core=False,
+                group="video", label="video fps"),
+    "video_frames": dict(path=("video_frames",), kind="int", min=1, max=1024,
+                         core=False, group="video", label="video frame count",
+                         note="the engine rounds it to the model's video_constraints"),
+    "moe_boundary": dict(path=("moe_boundary",), kind="float", min=0.0, max=1.0,
+                         core=False, group="video",
+                         label="MoE boundary (Wan2.2 A14B expert split)"),
+    "vace_strength": dict(path=("vace_strength",), kind="float", min=0.0, max=2.0,
+                          core=False, group="video", feature="vace",
+                          label="VACE control strength"),
+    "embed_image_metadata": dict(path=("embed_image_metadata",), kind="bool",
+                                 core=False, group="raw",
+                                 label="embed generation metadata in the output image"),
+    "high_noise_custom_sigmas": dict(path=("high_noise_sample_params", "custom_sigmas"),
+                                     kind="json", core=False, group="high_noise",
+                                     feature="high_noise", label="high-noise sigma schedule"),
+    "high_noise_eta": dict(path=("high_noise_sample_params", "eta"), kind="float",
+                           min=0.0, max=1.0, core=False, group="high_noise",
+                           feature="high_noise", label="high-noise eta"),
+    "high_noise_flow_shift": dict(path=("high_noise_sample_params", "flow_shift"),
+                                  kind="float", min=0.0, max=100.0, core=False,
+                                  group="high_noise", feature="high_noise",
+                                  label="high-noise flow shift"),
+    "high_noise_distilled_guidance": dict(
+        path=("high_noise_sample_params", "guidance", "distilled_guidance"),
+        kind="float", min=0.0, max=30.0, core=False, group="high_noise",
+        feature="high_noise", label="high-noise distilled guidance"),
+    "high_noise_img_cfg": dict(path=("high_noise_sample_params", "guidance", "img_cfg"),
+                               kind="float", min=0.0, max=30.0, core=False,
+                               group="high_noise", feature="high_noise",
+                               label="high-noise image CFG"),
+    "high_noise_slg_scale": dict(
+        path=("high_noise_sample_params", "guidance", "slg", "scale"), kind="float",
+        min=-10.0, max=10.0, core=False, group="high_noise", feature="high_noise",
+        label="high-noise SLG scale"),
+    "high_noise_scheduler": dict(path=("high_noise_sample_params", "scheduler"),
+                                 kind="enum", enum=SCHEDULERS, core=False,
+                                 group="high_noise", feature="high_noise",
+                                 label="high-noise sigma scheduler"),
+    "high_noise_loras": dict(path=("high_noise_loras",), kind="json", core=False,
+                             group="high_noise", feature="high_noise",
+                             label="high-noise LoRA list"),
 }
 
 #: names accepted for every knob (canonical + aliases)
@@ -316,6 +397,95 @@ _NULL = {"", "null", "none", "auto", "default"}
 def _squash(text: str) -> str:
     """Lower-case and drop everything that is not alphanumeric."""
     return "".join(ch for ch in str(text).lower() if ch.isalnum())
+
+
+# --- recipe matching --------------------------------------------------------
+#: quantization / precision suffixes a file name carries but a recipe never does
+_QUANT_SUFFIX = re.compile(
+    r"(?:[._-]?(?:i?q\d+[_a-z0-9]{0,8}|fp\d{1,2}|bf\d{1,2}|f16|f32|int\d|fp8|fp4))+$")
+#: a file that is a *component*, not a model: never a recipe on its own
+_AUX_NAME = ("vae", "textencoder", "text_enc", "mmproj", "connectors", "embeddings",
+             "tae", "audio", "clip", "lora")
+
+#: L0 exact / L1 containment / L2 family prefix -- most specific first
+MATCH_LEVELS = ("L0", "L1", "L2", "none")
+#: below these a match is noise: "ae" -> "anima-edit" was exactly that bug
+_L1_MIN_LEN = 6
+_L2_MIN_RATIO = 0.72
+
+
+def model_key(text: str) -> str:
+    """Comparable key for a model file name or a recipe id.
+
+    ``z_image_turbo-Q4_K.gguf`` and recipe ``z-image-turbo`` both fold to
+    ``zimageturbo``; without stripping the quantization suffix the lookup never
+    matched and every call fell back to ``@current`` (v4.1.0 bug).
+    """
+    stem = Path(str(text)).stem.lower()
+    stem = _QUANT_SUFFIX.sub("", stem)
+    return _squash(stem)
+
+
+def is_aux_component(name: str) -> bool:
+    low = Path(str(name)).name.lower()
+    return any(tok in low for tok in _AUX_NAME)
+
+
+def recipe_keys(rec: dict) -> list[str]:
+    keys = []
+    for field in ("id", "name", "model", "file", "filename", "path"):
+        val = rec.get(field)
+        if val:
+            key = model_key(str(val))
+            if key and key not in keys:
+                keys.append(key)
+    return keys
+
+
+def match_recipe(model_or_id: str, recipes: list, ):
+    """Pick the recipe that describes ``model_or_id`` (a file name or path).
+
+    Returns ``(recipe, level)``. The level matters downstream: an L0 hit can be
+    trusted for ``effective_features`` (``ref_images`` etc.), an L1/L2 hit is
+    good enough for sizes and defaults but the caller should not quote features
+    as authoritative.
+    """
+    if not isinstance(recipes, list) or not recipes:
+        return None, "none"
+    want = model_key(model_or_id)
+    loose = _squash(Path(str(model_or_id)).name)
+    if not want or is_aux_component(model_or_id):
+        return None, "none"
+
+    best = (None, "none", 0.0)
+    for rec in recipes:
+        if not isinstance(rec, dict):
+            continue
+        keys = recipe_keys(rec)
+        if want in keys:
+            return rec, "L0"
+        for key in keys:
+            if len(key) < _L1_MIN_LEN or len(want) < _L1_MIN_LEN:
+                continue  # "ae", "vae", "tae": too short to mean anything
+            if key in want or want in key:
+                score = float(min(len(key), len(want)))
+                if score > best[2]:
+                    best = (rec, "L1", score)
+                continue
+            # family resemblance: "ltx23distilled11" vs "ltx23dev" scores far
+            # lower than vs "ltx23distilled", which is the point -- a prefix
+            # score alone happily picked the wrong LTX recipe
+            ratio = difflib.SequenceMatcher(None, key, want).ratio()
+            if ratio >= _L2_MIN_RATIO and ratio > best[2]:
+                best = (rec, "L2", ratio)
+    if best[0] is not None:
+        return best[0], best[1]
+    low = loose.lower()
+    for rec in recipes:
+        for key in recipe_keys(rec):
+            if key and key in low:
+                return rec, "L1"
+    return None, "none"
 
 
 def _coerce(key: str, value, spec: dict):
@@ -412,14 +582,33 @@ def _coerce(key: str, value, spec: dict):
     return str(value)
 
 
+#: parameters that were clamped by the last ``normalize()`` call. The engine
+#: rejects ``sample_steps`` outside 1..100 with a bare 400 that the GUI shows as
+#: "参数非法", so a caller asking for 150 gets 100 *and a report*, never a
+#: silent fix and never a failed job.
+_CLAMPS: list = []
+
+
+def take_clamps() -> list:
+    """Return and clear the clamps recorded by the most recent validation."""
+    out = list(_CLAMPS)
+    _CLAMPS.clear()
+    return out
+
+
 def _range(key: str, num, spec: dict):
     lo, hi = spec.get("min"), spec.get("max")
     if lo is not None and num < lo:
         raise ParamError(f"{key}={num} is below the minimum",
                          f"valid range: {lo} .. {hi}")
     if hi is not None and num > hi:
-        raise ParamError(f"{key}={num} exceeds the maximum",
-                         f"valid range: {lo} .. {hi}")
+        if not spec.get("clamp"):
+            raise ParamError(f"{key}={num} exceeds the maximum",
+                             f"valid range: {lo} .. {hi}")
+        _CLAMPS.append({"param": key, "requested": num, "applied": hi,
+                        "range": f"{lo} .. {hi}",
+                        "why": "sd-server rejects values outside this range"})
+        return hi
     return num
 
 
@@ -441,6 +630,7 @@ def normalize(params: dict | None) -> dict:
     if not isinstance(params, dict):
         raise ParamError("params must be a mapping of name -> value",
                          "example: {\"cfg\": 3.5, \"scheduler\": \"karras\"}")
+    _CLAMPS.clear()
     out: dict = {}
     for raw_key, raw_val in params.items():
         key = canonical(raw_key)
@@ -486,6 +676,15 @@ def resolve(explicit: dict | None = None, params: dict | None = None,
             if value is None:
                 continue
             out[key] = value
+    # The ``explicit`` layer comes straight from tool arguments and bypasses
+    # normalize(), so a hard-capped knob (steps and friends) could still reach
+    # sd-server out of range and be rejected as "invalid generation parameters".
+    # Re-run the capped knobs through the same coercion + clamping and record
+    # every adjustment in _CLAMPS so the caller is told instead of guessing.
+    for key, value in list(out.items()):
+        spec = SPEC.get(key)
+        if spec and spec.get("clamp") and value is not None:
+            out[key] = _coerce(key, value, spec)
     return out
 
 
