@@ -1,3 +1,14 @@
+---
+AIGC:
+    Label: "1"
+    ContentProducer: 001191440300708461136T1XGW3
+    ProduceID: 798659b1f59514cb753b383c1f423b09_eb10a0dd00e811f2912e5254009b0b6d
+    ReservedCode1: yx6Qz4Hqrz0SUndu3ownZiwPNqPA7ywaihjKbFBptJMI+AoYTGIJJj+NPBoJUaFdtQVsqe6xdRkIKbfdYG3SSXFZ8ZpAbcWBpIGLchlkj66FXvKHKLHYaztY3FKorrJu1qcbeGZpcb66Q5OYAwjqnD5BuEVHytZetM7RqwQE1M3mpyBn0Axo4nkgx3Q=
+    ContentPropagator: 001191440300708461136T1XGW3
+    PropagateID: 798659b1f59514cb753b383c1f423b09_eb10a0dd00e811f2912e5254009b0b6d
+    ReservedCode2: yx6Qz4Hqrz0SUndu3ownZiwPNqPA7ywaihjKbFBptJMI+AoYTGIJJj+NPBoJUaFdtQVsqe6xdRkIKbfdYG3SSXFZ8ZpAbcWBpIGLchlkj66FXvKHKLHYaztY3FKorrJu1qcbeGZpcb66Q5OYAwjqnD5BuEVHytZetM7RqwQE1M3mpyBn0Axo4nkgx3Q=
+---
+
 # locmodel-image-MCP v5.0.0 — release notes
 
 **Synced with LocModel 3.9.0** (sd-server `master-1173-95bb623-cuda`). Nothing in the previous 19
@@ -89,3 +100,4 @@ stripped or clamped key is reported back — no silent downgrades.
 | `list_dgl_scripts` | `scripts=[]`, `why: the engine was started without --dgl-dir` |
 | `switch_mode(action=auto)` without confirm | error, tells you to run `plan` then `confirm=true` |
 | `switch_mode(action=manual)` | GUI steps, touches nothing |
+*（内容由AI生成，仅供参考）*
