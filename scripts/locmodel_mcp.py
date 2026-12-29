@@ -76,7 +76,7 @@ else:
     _SWITCH_IMPORT_ERROR = None
 
 SERVER_NAME = "locmodel-image"
-SERVER_VERSION = core.VERSION if core else "4.0.0"
+SERVER_VERSION = core.VERSION if core else "5.1.0"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 
@@ -206,7 +206,8 @@ def _generate_schema() -> dict:
     }
 
 
-_REF_EDIT_KEYS = ("prompt", "negative_prompt", "width", "height", "aspect", "steps",
+_REF_EDIT_KEYS = ("prompt", "ref_images", "ref_fit", "ref_max_pixels",
+                  "negative_prompt", "width", "height", "aspect", "steps",
                   "sampler", "seed", "count", "output_dir", "filename_prefix", "model",
                   "cfg", "params", "timeout_s", "guard", "dry_run")
 
@@ -373,7 +374,7 @@ def _edit_schema() -> dict:
             "filename_prefix": {"type": "string", "description": "Filename prefix."},
             "channel": {
                 "type": "string",
-                "enum": ["auto", "img_gen", "img2img"],
+                "enum": ["auto", "img_gen", "img2img", "ref_images"],
                 "description": "Engine endpoint. auto tries /sdcpp/v1/img_gen first, then "
                                "/sdapi/v1/img2img.",
             },
@@ -416,7 +417,8 @@ def _redraw_schema() -> dict:
             "seed": {"type": "integer", "description": "-1 for random."},
             "output_dir": {"type": "string", "description": "Absolute output directory."},
             "filename_prefix": {"type": "string", "description": "Filename prefix."},
-            "channel": {"type": "string", "enum": ["auto", "img_gen", "img2img"]},
+            "channel": {"type": "string",
+                        "enum": ["auto", "img_gen", "img2img", "ref_images"]},
             "timeout_s": {"type": "integer", "description": "Job timeout in seconds."},
             "verify": {"type": "string", "enum": ["agent", "off"]},
             "dry_run": {"type": "boolean", "description": "Validate inputs only, call nothing."},
@@ -497,20 +499,26 @@ TOOLS += [
     {
         "name": "edit_image",
         "description": (
-            "EDIT an existing local image: repaint only the masked area (inpainting) while the "
-            "rest stays pixel-identical -- the tool re-composes the result on the CPU, so "
-            "outside-mask pixels cannot drift. Give either mask_image or regions. Models are "
-            "chosen by priority (qwen-image-edit > flux2-klein > qwen-image); the loaded model "
-            "wins when it can region-edit. Returns absolute PNG paths for the agent to inspect."
+            "EDIT an existing local image. With mask_image or regions it repaints only the "
+            "masked area (inpainting) and re-composes the result on the CPU, so outside-mask "
+            "pixels cannot drift. WITHOUT a mask it now switches to the reference channel "
+            "instead of failing: the live recipe must advertise ref_images (flux3-klein / "
+            "flux2-klein / qwen-image-edit), the response carries channel=ref_images plus a "
+            "channel_reason, strength/mask are reported as ignored, and a failure is never "
+            "silently retried as a masked or text-only render. Models are chosen by priority "
+            "(qwen-image-edit > flux2-klein > qwen-image). Returns absolute PNG paths."
         ),
         "inputSchema": _edit_schema(),
     },
     {
         "name": "redraw_image",
         "description": (
-            "REDRAW an existing local image from a new prompt, keeping its composition and size "
-            "(whole-image img2img). The character of the picture changes but the geometry stays. "
-            "Use edit_image instead when only part of the picture should change."
+            "REDRAW an existing local image from a new prompt, keeping its composition and size. "
+            "Same channel logic as edit_image and therefore the same ref path: on a "
+            "ref_images-only recipe this goes through the reference channel (channel=ref_images, "
+            "geometry anchored by the source), on a recipe that accepts init_image it goes "
+            "through whole-image img2img with strength. Use edit_image when only part of the "
+            "picture should change."
         ),
         "inputSchema": _redraw_schema(),
     },
@@ -1525,6 +1533,14 @@ def _summary_edit(res: dict) -> str:
                  f"{sel.get('reason')})")
     if res.get("channel"):
         lines.append(f"channel: {res['channel']}")
+    if res.get("channel_reason"):
+        lines.append(f"why: {res['channel_reason']}")
+    if res.get("dropped_params"):
+        lines.append("ignored on this channel: " + ", ".join(res["dropped_params"]))
+    tr = res.get("engine_trace") or {}
+    if tr.get("ref_latents") is not None:
+        lines.append(f"engine bound reference latent(s): {tr.get('reference_count')} "
+                     f"({tr.get('fn')})")
     m = res.get("mask") or {}
     if m:
         lines.append(f"mask: coverage {m.get('coverage')} of the image"

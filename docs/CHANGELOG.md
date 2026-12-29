@@ -4,6 +4,64 @@ All notable changes to this project are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning follows [Semantic Versioning](https://semver.org/).
 
+## [5.1.0] — 2026-12-29
+
+Four defects made 5.0 quietly wrong on reference-only recipes: an edit that could not be
+called, an edit that silently became text-to-image, a capability map that was empty on the
+first call of a process, and outputs written into the install directory. 5.1 fixes all four
+and makes the release reproducible from a single version string.
+
+### Fixed
+
+- **`ref_edit` was uncallable through the MCP contract.** `ref_images` was in `required` but
+  missing from `properties`, so every schema-validating client refused to send the one
+  argument the tool needs. Declared it, together with `ref_fit` and `ref_max_pixels`.
+- **`edit_image` ignored recipe capabilities.** On flux3-klein / flux2-klein (reported as
+  `init_image=false`, `ref_images=true`) a mask-less edit was posted to `/sdcpp/v1/img_gen`;
+  the engine ignored `init_image` and the request degraded into plain text-to-image, changing
+  the subject. The channel is now decided from the live recipe.
+- **The capability map was empty on a cold process.** `feature_enabled()` only answered after
+  some other tool had adopted the engine contract, so a first-call edit always took the
+  text-to-image path. `edit_image` / `redraw_image` now adopt the contract themselves (60 s
+  throttle).
+- **Edits wrote into the install directory.** `output.dir` defaulted to `null` and outputs
+  landed next to the MCP server inside `MarvisAgent`. The default is now
+  `~/Pictures/LocModel-MCP`.
+- **`edit_image` never read the engine defaults** (`engine_defaults()` was called without its
+  `base` argument), so `steps` / `cfg` fell back to constants instead of the recipe's own
+  values.
+- **The recipe cache had no TTL.** Switching the engine model kept the old recipe facts for
+  the life of the process. Now 300 s, or an explicit refresh.
+
+### Changed
+
+- **A mask-less `edit_image` routes to `ref_images`** when the live recipe edits by reference,
+  and says so. The response carries `channel`, `channel_reason`, `guard`, `dropped_params`
+  (parameters that do not apply, e.g. `strength`), `engine_trace` and `notes`.
+- **`redraw_image` is a synonym of the ref path** in this release: same channel decision, same
+  guards; `strength` is accepted for compatibility and reported as dropped.
+- `edit_image.channel` / `redraw_image.channel` accept `ref_images` explicitly.
+- **One version string.** `VERSION` (5.1.0) is the only source: `pyproject.toml` reads it
+  dynamically and `locmodel_image` / `locmodel_edit` / `locmodel_mcp` all report it.
+
+### Guards
+
+1. Capability first: the channel comes from the running recipe, never from a constant list.
+2. Explicit wins but never degrades silently: `channel="img2img"` on an `init_image=false`
+   recipe is routed to `ref_images` with `guard=G1-explicit-override` and a reason string; a
+   recipe that can do neither raises `not_supported` instead of rendering something else.
+3. No fallback: a ref-channel failure raises `edit_failed` and is never retried through a
+   masked or text-only path.
+4. Nothing is dropped in the dark: every inapplicable parameter is named in `dropped_params`.
+
+### Compatibility
+
+- On a reference-only recipe `edit_image` no longer raises `an edit needs a mask`; it edits
+  through `ref_images`. Callers that used that error to detect "no mask" should read
+  `channel` / `guard`. Everything else is backward compatible.
+- `output.dir = null` now means `~/Pictures/LocModel-MCP`; set `output.dir` to keep the old
+  location.
+
 ## [5.0.0] — 2026-12-25
 
 Synced with LocModel 3.9.0 (sd-server `master-1173-95bb623-cuda`). 3.9 stopped shipping the

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "locmodel-image"
-version = "5.0.0"
+dynamic = ["version"]
 description = "Zero-dependency bridge that exposes a local LocModel / stable-diffusion.cpp engine as an MCP server and CLI: prompt-to-image, mask-based region editing, text/image-to-video (vid_gen) and the built-in InfiniteTalk lip-sync pipeline"
 readme = "README.md"
 requires-python = ">=3.8"
@@ -25,6 +25,9 @@ Homepage = "https://github.com/jaja1620/locmodel-image-MCP"
 locmodel-image = "locmodel_image:main"
 locmodel-image-mcp = "locmodel_mcp:main"
 
+[tool.setuptools.dynamic]
+version = { file = ["VERSION"] }
+
 [tool.setuptools]
 package-dir = { "" = "scripts" }
-py-modules = ["locmodel_image", "locmodel_mcp", "locmodel_edit", "locmodel_workflow", "locmodel_video", "locmodel_lipsync", "lipsync_runner_embed"]
+py-modules = ["locmodel_image", "locmodel_mcp", "locmodel_edit", "locmodel_workflow", "locmodel_video", "locmodel_lipsync", "locmodel_switch", "lipsync_runner_embed"]

@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
 LocModel / stable-diffusion.cpp Image Bridge  (v3.0.0)
@@ -62,7 +62,21 @@ from pathlib import Path
 
 import locmodel_workflow as workflow
 
-VERSION = "5.0.0"
+def _read_version(default: str = "5.1.0") -> str:
+    """The VERSION file next to (or one level above) this script is the only truth."""
+    for cand in (Path(__file__).resolve().parent.parent / "VERSION",
+                 Path(__file__).resolve().parent / "VERSION"):
+        try:
+            if cand.is_file():
+                text = cand.read_text(encoding="utf-8-sig").strip()
+                if text:
+                    return text
+        except Exception:  # noqa: BLE001 - a broken VERSION file must not stop the server
+            pass
+    return default
+
+
+VERSION = _read_version()
 APP_NAME = "locmodel-image"
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -257,6 +271,15 @@ def cfg_get(cfg: dict, dotted: str, fallback=None):
             return fallback
         cur = cur[part]
     return cur
+
+
+def default_output_dir() -> Path:
+    """User-writable fallback: artefacts must never land inside the agent install dir."""
+    try:
+        home = Path.home()
+    except Exception:  # noqa: BLE001 - a sandboxed HOME must not break generation
+        home = Path.cwd()
+    return home / "Pictures" / "LocModel-MCP"
 
 
 def _coerce(text: str):
@@ -865,8 +888,11 @@ _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _MIME_BY_SUFFIX = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                    ".webp": "image/webp", ".gif": "image/gif", ".bmp": "image/bmp"}
 
-#: recipes list per engine base (~150 KB); the model changes rarely, the port does
+#: recipes list per engine base (~150 KB); the model changes rarely, the port does.
+#: v5.1.0: entries expire so that switching the model (or restarting the engine on
+#: another recipe) is noticed instead of serving a permanent stale snapshot.
 _RECIPE_CACHE: dict = {}
+_RECIPE_CACHE_TTL = 300.0
 
 
 def image_size(data: bytes):
@@ -1093,7 +1119,11 @@ def recipe_probe(base: str, cfg: dict, caps: dict | None = None,
     match it against the model the capabilities report.
     """
     path = cfg_get(cfg, "engine.recipes_path", "/sdcpp/v1/recipes")
-    recs = None if refresh else _RECIPE_CACHE.get(base)
+    cached = _RECIPE_CACHE.get(base)
+    ttl = float(cfg_get(cfg, "engine.recipes_ttl", _RECIPE_CACHE_TTL) or 0)
+    fresh = (isinstance(cached, dict)
+             and (time.time() - float(cached.get("at") or 0)) < ttl)
+    recs = None if refresh or not fresh else cached.get("recipes")
     if recs is None:
         code, obj = None, None
         try:
@@ -1103,7 +1133,7 @@ def recipe_probe(base: str, cfg: dict, caps: dict | None = None,
         recs = obj.get("recipes") if isinstance(obj, dict) else obj
         if code != 200 or not isinstance(recs, list):
             recs = []
-        _RECIPE_CACHE[base] = recs
+        _RECIPE_CACHE[base] = {"recipes": recs, "at": time.time()}
 
     caps = caps if isinstance(caps, dict) else {}
     runtime = caps.get("runtime") if isinstance(caps.get("runtime"), dict) else {}
@@ -1471,7 +1501,7 @@ def generate(prompt: str = "", cfg: dict | None = None, *, negative_prompt: str 
         payload["seed"] = random.randint(1, 2 ** 31 - 1)
     seed = int(payload.get("seed", seed))
 
-    out_path = Path(out_dir or cfg_get(cfg, "output.dir") or (Path.cwd() / "output"))
+    out_path = Path(out_dir or cfg_get(cfg, "output.dir") or default_output_dir())
 
     if dry_run:
         brief = dict(payload)
@@ -1707,7 +1737,7 @@ def doctor(cfg: dict | None = None) -> dict:
     pol = _size_policy(cfg, gpu)
     add("size_policy", True, json.dumps(pol, ensure_ascii=False))
 
-    out = Path(cfg_get(cfg, "output.dir") or (Path.cwd() / "output"))
+    out = Path(cfg_get(cfg, "output.dir") or default_output_dir())
     try:
         out.mkdir(parents=True, exist_ok=True)
         probe_file = out / ".write_test"

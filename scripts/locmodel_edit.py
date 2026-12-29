@@ -52,7 +52,21 @@ except Exception as exc:  # pragma: no cover - surfaced to the caller
     core = None
     _CORE_IMPORT_ERROR = f"{type(exc).__name__}: {exc}"
 
-VERSION = "3.2.0"
+def _read_version(default: str = "5.1.0") -> str:
+    """VERSION next to (or one level above) this script is the only truth."""
+    for cand in (Path(__file__).resolve().parent.parent / "VERSION",
+                 Path(__file__).resolve().parent / "VERSION"):
+        try:
+            if cand.is_file():
+                text = cand.read_text(encoding="utf-8-sig").strip()
+                if text:
+                    return text
+        except Exception:  # noqa: BLE001 - a broken VERSION file must not stop the server
+            pass
+    return default
+
+
+VERSION = _read_version()
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
 
 # ---------------------------------------------------------------------------
@@ -1012,7 +1026,8 @@ def _data_uri(path: Path) -> str:
 
 
 def _out_dir(cfg: dict, out_dir: str | None) -> Path:
-    return Path(out_dir or core.cfg_get(cfg, "output.dir") or (Path.cwd() / "output"))
+    return Path(out_dir or core.cfg_get(cfg, "output.dir")
+                or core.default_output_dir())
 
 
 def _stamp_name(prefix: str, tag: str) -> str:
@@ -1107,8 +1122,178 @@ def _payload_img2img(kw: dict) -> dict:
     return payload
 
 
+# --------------------------------------------------------------------------- #
+# Reference-image channel (v5.1.0)
+#
+# flux2 / flux3-klein and qwen-image-edit declare ``init_image=false`` and
+# ``ref_images=true`` in their recipe. Sending init_image to /sdcpp/v1/img_gen
+# therefore degrades into a plain text-to-image run: the engine does not answer
+# with an error, it answers with a different picture. v5.1.0 routes those models
+# to the ref channel instead of failing, under four guards:
+#
+#   G1 capability   the switch happens ONLY when the live recipe advertises
+#                   ref_images (recipe-level effective_features, not the coarse
+#                   server-wide flags). Otherwise the call is refused outright.
+#   G2 visibility   every response carries ``channel`` + ``channel_reason``, and
+#                   the engine trace (ref_latents / reference_count) is passed
+#                   through so the caller can verify the binding really happened.
+#   G3 no fallback  a failed ref job is reported as failed. It never silently
+#                   degrades to img_gen / img2img (which would repaint the whole
+#                   canvas and change the subject).
+#   G4 transparency strength / mask / mask_blur / inpaint_padding have no effect
+#                   on the ref workflow; they are listed in ``dropped_params``
+#                   instead of being accepted as a knob that does nothing.
+# --------------------------------------------------------------------------- #
+_REF_CHANNEL = "ref_images"
+_REF_DROPPED = ("strength", "mask_image", "mask_blur", "inpaint_padding")
+
+
+#: throttle for re-reading the engine contract from inside an edit
+_CONTRACT_AT = [0.0]
+
+
+def _ensure_contract(cfg: dict) -> None:
+    """Adopt the live capabilities + running recipe before branching on them.
+
+    edit_image can be the first call in a process. Without this the feature map is
+    still empty, ref_support() answers None, and a flux3 recipe quietly falls back
+    to text-to-image -- the exact defect v5.1.0 is meant to remove.
+    """
+    now = time.time()
+    if now - _CONTRACT_AT[0] < 60.0:
+        return
+    _CONTRACT_AT[0] = now
+    try:
+        base, _port, _src = core.base_url(cfg=cfg)
+        core.engine_defaults(base, cfg)  # adopts capabilities and the recipe facts
+    except Exception as exc:  # noqa: BLE001 - a dead engine is reported on submit
+        log(f"cannot refresh the engine contract: {type(exc).__name__}: {exc}")
+
+
+def ref_support(cfg: dict | None = None) -> tuple:
+    """(True | False | None, detail) -- recipe-level truth for the ref channel."""
+    try:
+        cap = core.workflow.feature_enabled("ref_images")
+        if cap is None and cfg is not None:
+            _ensure_contract(cfg)
+            cap = core.workflow.feature_enabled("ref_images")
+    except Exception as exc:  # noqa: BLE001 - an unprobed engine must not crash an edit
+        return None, f"ref capability probe failed: {type(exc).__name__}: {exc}"
+    if cap is True:
+        return True, "the live recipe advertises ref_images"
+    if cap is False:
+        return False, "the live recipe does not accept ref_images"
+    return None, "the engine reported no recipe-level features"
+
+
+def init_support(cfg: dict | None = None) -> tuple:
+    """(True | False | None, detail) -- can the live recipe take a masked init_image?"""
+    try:
+        cap = core.workflow.feature_enabled("init_image")
+        if cap is None and cfg is not None:
+            _ensure_contract(cfg)
+            cap = core.workflow.feature_enabled("init_image")
+    except Exception as exc:  # noqa: BLE001 - an unprobed engine must not crash an edit
+        return None, f"init_image probe failed: {type(exc).__name__}: {exc}"
+    if cap is True:
+        return True, "the live recipe accepts init_image"
+    if cap is False:
+        return False, "the live recipe declares init_image=false"
+    return None, "the engine reported no recipe-level init_image flag"
+
+
+def _decide_channel(cfg: dict, want: str | None, has_mask: bool) -> dict:
+    """Pick the channel and say why. Implements guards G1 and G4."""
+    want = (want or "auto").strip().lower()
+    support, detail = ref_support(cfg)
+    if want in (_REF_CHANNEL, "ref", "ref_edit"):
+        if support is False:
+            raise EditError(
+                "the loaded recipe does not accept the ref_images channel",
+                "not_supported",
+                detail + ". Load a ref-capable recipe (flux3-klein / flux2-klein-4b / "
+                "qwen-image-edit) or pass an explicit mask_image / regions.")
+        return {"channel": _REF_CHANNEL, "guard": "G1-explicit",
+                "channel_reason": "explicitly requested; " + detail,
+                "dropped_params": list(_REF_DROPPED), "notes": []}
+    if has_mask:
+        return {"channel": "img_gen" if want == "auto" else want, "guard": "mask",
+                "channel_reason": "a mask was supplied, so inpainting is exact",
+                "dropped_params": [], "notes": []}
+    if want != "auto":
+        init_ok, init_detail = init_support(cfg)
+        if init_ok is False:
+            if support is True:
+                return {"channel": _REF_CHANNEL, "guard": "G1-explicit-override",
+                        "channel_reason": (
+                            f"{want} was requested, but {init_detail}: that request would "
+                            "degrade into plain text-to-image, so it is routed to ref_images"),
+                        "dropped_params": list(_REF_DROPPED), "notes": []}
+            raise EditError(f"the loaded recipe cannot run {want} without a mask",
+                            "not_supported",
+                            init_detail + ", and ref_images is not available either. Pass "
+                            "mask_image / regions, or load another recipe.")
+        return {"channel": want, "guard": "G1-explicit",
+                "channel_reason": f"explicitly requested; {init_detail}",
+                "dropped_params": [], "notes": []}
+    if support is True:
+        return {"channel": _REF_CHANNEL, "guard": "G1-autoswitch",
+                "channel_reason": ("no mask supplied, and the live recipe edits by reference "
+                                   "(" + detail + "): routed to ref_images instead of a "
+                                   "masked redraw, which this recipe cannot do"),
+                "dropped_params": list(_REF_DROPPED), "notes": []}
+    if support is False:
+        raise EditError(
+            "this recipe cannot edit without a mask: ref_images is disabled and no mask "
+            "was supplied",
+            "not_supported",
+            detail + ". Pass mask_image / regions, or load a ref-capable recipe.")
+    return {"channel": "img_gen" if want == "auto" else want, "guard": "G1-unknown",
+            "channel_reason": detail + "; keeping the masked channel as before",
+            "dropped_params": [], "notes": [detail]}
+
+
+def _run_ref(cfg: dict, kw: dict, timeout: int) -> dict:
+    """Submit through the reference channel. Guard G3 lives here: no fallback."""
+    base, port, src = core.base_url(cfg=cfg)
+    model = kw.get("model")
+    if model in ("<auto>", "", None):
+        model = None
+    try:
+        res = core.generate(
+            kw["prompt"], cfg,
+            negative_prompt=kw.get("negative_prompt") or "",
+            width=int(kw["width"]), height=int(kw["height"]),
+            steps=int(kw["steps"]), seed=int(kw["seed"]), count=1,
+            ref_images=[str(kw["init_image"])], ref_fit="follow_first",
+            out_dir=str(_out_dir(cfg, kw.get("out_dir"))),
+            filename_prefix=kw.get("filename_prefix") or "locmodel-edit",
+            timeout=timeout, retry=1, guard=False, model=model)
+    except Exception as exc:  # noqa: BLE001 - a hard failure is the intended outcome
+        raise EditError(
+            "the ref_images channel failed; this build will NOT fall back to a masked or "
+            "text-only channel (that would change the subject silently)",
+            "edit_failed",
+            f"{type(exc).__name__}: {exc}. The ref channel renders the whole canvas from the "
+            "reference, so it needs free VRAM; free memory and retry, or lower the canvas "
+            "size.") from exc
+    files = [{"path": f.get("path"), "bytes": f.get("bytes")}
+             for f in (res.get("files") or []) if f.get("path")]
+    if not files:
+        raise EditError("the ref_images channel returned no image", "edit_failed",
+                        str(res.get("notes") or res)[:400])
+    return {"ok": True, "images": [], "files": files, "channel": _REF_CHANNEL,
+            "job_id": res.get("job_id"), "port": port, "detected_by": src,
+            "attempts": [{"channel": _REF_CHANNEL, "status": "succeeded",
+                          "images": len(files)}],
+            "engine_trace": res.get("engine_trace"),
+            "notes": list(res.get("notes") or [])}
+
+
 def _run_edit(cfg: dict, kw: dict, channel: str, timeout: int, retry: int) -> dict:
     """Submit one image-to-image request through the chosen channel."""
+    if (channel or "").lower() == _REF_CHANNEL:
+        return _run_ref(cfg, kw, timeout)
     base, port, src = core.base_url(cfg=cfg)
     poll = float(core.cfg_get(cfg, "generate.poll_interval", 2.0))
     attempts = []
@@ -1262,7 +1447,8 @@ def _ensure_model(cfg: dict, sel: dict, purpose: str) -> dict:
 def _eng_defaults(cfg: dict) -> dict:
     """Engine-reported defaults, or {} when the engine is unreachable (dry runs)."""
     try:
-        return core.engine_defaults(cfg=cfg) or {}
+        base, _port, _src = core.base_url(cfg=cfg)
+        return core.engine_defaults(base, cfg) or {}
     except Exception as exc:  # noqa: BLE001 - a missing engine must not block a dry run
         log(f"engine defaults unavailable: {type(exc).__name__}: {exc}")
         return {}
@@ -1300,7 +1486,8 @@ def edit_image(init_image: str, prompt: str, cfg: dict | None = None, *,
     if not prompt or not prompt.strip():
         raise EditError("prompt must not be empty", "bad_arguments",
                         "Describe the change, e.g. 'repaint this wall in red brick'.")
-    channel = channel or core.cfg_get(cfg, "edit.channel", "auto")
+    want = channel or core.cfg_get(cfg, "edit.channel", "auto")
+    channel = want
     timeout = int(timeout or core.cfg_get(cfg, "edit.timeout", 900))
     src = Path(init_image).expanduser()
     if not src.is_file():
@@ -1319,8 +1506,16 @@ def edit_image(init_image: str, prompt: str, cfg: dict | None = None, *,
     elif regions:
         mask_path = work / f"{_stamp_name(filename_prefix, 'mask')}.png"
         mask_info = build_mask(mask_path, width, height, regions, source=src)
-    else:
-        raise EditError("an edit needs a mask: pass mask_image or regions",
+    plan = _decide_channel(cfg, want, bool(mask_image or regions))
+    channel = plan["channel"]
+    channel_reason = plan["channel_reason"]
+    guard = plan["guard"]
+    dropped = list(plan["dropped_params"])
+    plan_notes = list(plan["notes"])
+    if mask_info is None:
+        mask_path = None
+    if mask_info is None and channel != _REF_CHANNEL:
+        raise EditError("this channel needs a mask: pass mask_image or regions",
                         "bad_arguments",
                         'Use the annotator (annotator/mask_annotator.html) to draw a mask, '
                         'or pass regions={"regions":[{"type":"rect","x":[0.1,0.2,0.5,0.6]}]}.')
@@ -1356,24 +1551,35 @@ def edit_image(init_image: str, prompt: str, cfg: dict | None = None, *,
           "model": sel["row"]["name"] if sel else (model or "<auto>")}
 
     if dry_run:
+        keys = (["ref_images", "sample_params", "prompt", "seed", "model"]
+                if channel == _REF_CHANNEL else sorted(_payload_img_gen(kw).keys()))
         out = {"ok": True, "dry_run": True, "channel": channel,
-               "payload_keys": sorted(_payload_img_gen(kw).keys()),
+               "channel_reason": channel_reason, "guard": guard,
+               "payload_keys": keys,
                "size": [width, height], "strength": strength,
+               "dropped_params": dropped,
                "mask": mask_info,
                "selection": sel["selection"] if sel else None}
         if sel_warning:
             out["warning"] = sel_warning
         return out
 
-    load_info = _ensure_model(cfg, sel, "region")
+    load_info = None if channel == _REF_CHANNEL else _ensure_model(cfg, sel, "region")
     res = _run_edit(cfg, kw, channel, timeout, int(retry or 1))
-    files = _save_outputs(cfg, res["images"], out_dir, filename_prefix, "edit", seed)
+    if res.get("files"):
+        files = res["files"]
+    else:
+        files = _save_outputs(cfg, res["images"], out_dir, filename_prefix, "edit", seed)
 
     # Guarantee: outside the mask nothing changes. The protected bytes replace the
     # file at ``path`` (so the default output path is always the safe one) and the
     # engine's raw output is kept next to it as ``*_raw.png`` for inspection.
     recomposed = []
     for f in files:
+        if mask_path is None:
+            # ref channel: there is no mask, the engine re-rendered the whole canvas
+            f["protected"] = False
+            continue
         out_path = Path(f["path"])
         raw_path = out_path.with_name(out_path.stem + "_raw" + out_path.suffix)
         try:
@@ -1401,14 +1607,22 @@ def edit_image(init_image: str, prompt: str, cfg: dict | None = None, *,
                    "mask_blur": mask_blur, "inpaint_padding": inpaint_padding},
         "mask": mask_info, "selection": sel["selection"], "model_load": load_info,
         "channel": res["channel"], "attempts": res["attempts"], "job_id": res["job_id"],
+        "channel_reason": channel_reason, "guard": guard,
+        "dropped_params": [] if channel != _REF_CHANNEL else dropped,
+        "engine_trace": res.get("engine_trace"),
         "engine": {"port": res["port"], "detected_by": res["detected_by"]},
         "size_notes": [], "verify": _verify_block(verify_mode, recomposed or files),
-        "elapsed_s": None,
+        "elapsed_s": None, "notes": list(plan_notes),
     }
-    if not recomposed:
-        result["notes"] = ["CPU recompose unavailable (engine output was not PNG); "
-                           "outside-mask pixels are whatever the engine produced."]
-    if channel == "auto" and res["channel"] != core.cfg_get(cfg, "edit.resolved_channel"):
+    if channel == _REF_CHANNEL:
+        result["notes"].append(
+            "the ref channel re-renders the whole canvas from the reference, so "
+            + ", ".join(dropped) + " had no effect")
+        result["notes"].extend(res.get("notes") or [])
+    elif not recomposed:
+        result["notes"].append("CPU recompose unavailable (engine output was not PNG); "
+                               "outside-mask pixels are whatever the engine produced.")
+    if want == "auto" and res["channel"] != core.cfg_get(cfg, "edit.resolved_channel"):
         try:
             cfg.setdefault("edit", {})["resolved_channel"] = res["channel"]
             core.save_config(cfg)
@@ -1445,7 +1659,8 @@ def redraw_image(init_image: str, prompt: str, cfg: dict | None = None, *,
     cfg = _cfg(cfg)
     if not prompt or not prompt.strip():
         raise EditError("prompt must not be empty", "bad_arguments")
-    channel = channel or core.cfg_get(cfg, "edit.channel", "auto")
+    want = channel or core.cfg_get(cfg, "edit.channel", "auto")
+    channel = want
     timeout = int(timeout or core.cfg_get(cfg, "edit.timeout", 900))
     if dry_run:
         src_path = Path(init_image).expanduser()
@@ -1458,6 +1673,13 @@ def redraw_image(init_image: str, prompt: str, cfg: dict | None = None, *,
         prep = _prepare(cfg, init_image, channel, model, "redraw")
     sel = prep["sel"]
     width, height = prep["width"], prep["height"]
+    # redraw_image is the synonym of the ref path in v5.1.0: there is never a mask,
+    # so the same G1/G3/G4 rules decide where the request actually goes.
+    plan = _decide_channel(cfg, want, False)
+    channel = plan["channel"]
+    channel_reason = plan["channel_reason"]
+    guard = plan["guard"]
+    dropped = [] if channel != _REF_CHANNEL else list(plan["dropped_params"])
     eng = _eng_defaults(cfg)
     steps = int(steps if steps is not None else eng.get("steps") or 20)
     sampler = sampler or eng.get("sampler") or "euler"
@@ -1473,16 +1695,22 @@ def redraw_image(init_image: str, prompt: str, cfg: dict | None = None, *,
           "init_image": prep["src"], "mask_path": None,
           "model": sel["row"]["name"] if sel else (model or "<auto>")}
     if dry_run:
+        keys = (["ref_images", "sample_params", "prompt", "seed", "model"]
+                if channel == _REF_CHANNEL else sorted(_payload_img_gen(kw).keys()))
         out = {"ok": True, "dry_run": True, "channel": channel,
-               "payload_keys": sorted(_payload_img_gen(kw).keys()),
+               "channel_reason": channel_reason, "guard": guard,
+               "payload_keys": keys, "dropped_params": dropped,
                "size": [width, height], "strength": strength,
                "selection": sel["selection"] if sel else None}
         if prep.get("warning"):
             out["warning"] = prep["warning"]
         return out
-    load_info = _ensure_model(cfg, sel, "redraw")
+    load_info = None if channel == _REF_CHANNEL else _ensure_model(cfg, sel, "redraw")
     res = _run_edit(cfg, kw, channel, timeout, 1)
-    files = _save_outputs(cfg, res["images"], out_dir, filename_prefix, "redraw", int(seed))
+    if res.get("files"):
+        files = res["files"]
+    else:
+        files = _save_outputs(cfg, res["images"], out_dir, filename_prefix, "redraw", int(seed))
     verify_mode = verify or core.cfg_get(cfg, "edit.verify", "agent")
     return {"ok": True, "files": files, "recomposed": [],
             "params": {"prompt": kw["prompt"], "negative_prompt": negative_prompt,
@@ -1490,5 +1718,10 @@ def redraw_image(init_image: str, prompt: str, cfg: dict | None = None, *,
                        "cfg": cfg_scale, "seed": int(seed), "strength": strength},
             "selection": sel["selection"], "model_load": load_info,
             "channel": res["channel"], "attempts": res["attempts"], "job_id": res["job_id"],
+            "channel_reason": channel_reason, "guard": guard,
+            "dropped_params": dropped, "engine_trace": res.get("engine_trace"),
+            "notes": (["the ref channel re-renders the whole canvas from the reference, so "
+                       + ", ".join(dropped) + " had no effect"] if dropped else [])
+                     + list(res.get("notes") or []),
             "engine": {"port": res["port"], "detected_by": res["detected_by"]},
             "verify": _verify_block(verify_mode, files)}
